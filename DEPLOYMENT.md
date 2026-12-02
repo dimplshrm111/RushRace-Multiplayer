@@ -1,146 +1,117 @@
-# Canyon Rush — Production Deployment & Service Guide
+# Canyon Rush — VPS Deployment Guide
 
-This document details how to build, run, and deploy both the **Next.js Web Game** and the **Multiplayer Racing Service** in development and production environments.
+Run the web app, the multiplayer service, and PostgreSQL on a VPS or private network. Nginx or Caddy serves the web app and Socket.IO through the **same public HTTPS origin**.
 
----
+| Component | Default internal address | Purpose |
+| --- | --- | --- |
+| Next.js standalone app | `127.0.0.1:3000` | Game UI, static assets, records API |
+| Bun / Socket.IO service | `127.0.0.1:3003` | Rooms, chat, race lifecycle, position relay |
+| PostgreSQL | `localhost:5432` | Persistent shared race records |
+| Nginx or Caddy | Public ports `80` and `443` | HTTPS and routing |
 
-## Architecture Overview
+Keep **one multiplayer process**. Rooms and reconnect tokens live in its memory. Restarting it ends active rooms; running multiple workers would split players between unrelated room stores. The PM2 configuration intentionally uses one instance.
 
-Canyon Rush consists of two core services that run concurrently:
+## 1. Install and configure
 
-| Service | Technology | Port | Purpose |
-| :--- | :--- | :--- | :--- |
-| **Web Game Client & API** | Next.js 16 (Standalone), React 19, Three.js | `3000` | Game UI, 3D WebGL engine, leaderboards, PWA shell |
-| **Multiplayer Racing Service** | Bun / Node.js, Socket.IO | `3003` | Authoritative lobbies, room state, chat, position relay |
-
----
-
-## 1. Development Mode (Both Services)
-
-To run both services simultaneously during local development:
+Prerequisites: Bun, Node.js 20.9 or newer (for Next.js tooling and PM2), PostgreSQL, and either Nginx or Caddy. This revision was checked with Bun 1.4.5 and Node.js 24.22.3. Use a dedicated Linux application user and a directory owned by that user.
 
 ```bash
-# Bun is required, including when invoking the scripts with npm.
-bun install
-(cd mini-services/racing-service && bun install)
-# Run both Next.js (port 3000) and Multiplayer (port 3003) together
-npm run dev
-# or
-bun run dev
+bun install --frozen-lockfile
+(cd mini-services/racing-service && bun install --frozen-lockfile)
+cp -n .env.example .env
+chmod 600 .env
 ```
 
-This invokes [`run-all.sh`](./run-all.sh), which boots both services and manages graceful termination (`Ctrl+C`).
-
-**Access URLs:**
-- Local browser: `http://localhost:3000`
-- Local Wi-Fi (mobile test): `http://<your-local-ip>:3000`
-- Multiplayer Socket: `http://localhost:3003`
-
----
-
-## 2. Production Build
-
-Before running in production, compile the Next.js standalone package:
+Create a PostgreSQL role and database if they do not already exist. On a VPS with a local PostgreSQL installation:
 
 ```bash
-# 1. Install dependencies (root & racing-service)
-bun install
-(cd mini-services/racing-service && bun install)
+sudo -u postgres createuser --pwprompt rushrace
+sudo -u postgres createdb --owner=rushrace rushrace
+```
 
-# 2. Build standalone Next.js production package
+Edit `.env` with the database credentials:
+
+```dotenv
+DATABASE_URL="postgresql://rushrace:YOUR_URL_ENCODED_PASSWORD@127.0.0.1:5432/rushrace?schema=public"
+```
+
+URL-encode special characters in the database password. Use your PostgreSQL provider's connection string if the database is hosted separately. Do not use a SQLite `file:` URL: the checked-in Prisma schema and migrations require PostgreSQL.
+
+For a normal VPS deployment, leave `NEXT_PUBLIC_MP_MODE` and `NEXT_PUBLIC_MP_URL` **unset**. Remove an old `NEXT_PUBLIC_MP_MODE=vercel` entry before building. Production clients then use `/socket.io/` on the game domain. `NEXT_PUBLIC_MP_URL` is only needed when multiplayer has a separate public HTTPS origin; it is compiled into the client and requires a rebuild after changes.
+
+Apply committed migrations and build:
+
+```bash
+bun run db:deploy
 bun run build
-# or: npm run build
 ```
 
-This compiles optimized bundles into `.next/standalone/`, ready for zero-dependency containerized or bare-metal execution.
+`db:deploy` uses `prisma migrate deploy`. Use a backup before applying migrations to an existing database. Do not use `db:reset` or `prisma migrate dev` on production data.
 
----
+The build script packages `.next/static` and `public` into `.next/standalone`, alongside the Next.js server. The multiplayer service and its dependencies remain in `mini-services/racing-service`; keep both directories when deploying.
 
-## 3. Running in Production Mode
+## 2. Start with PM2
 
-### Option A: Automated Production Runner (Simplest)
-
-Use the built-in production launcher script [`start-prod.sh`](./start-prod.sh):
+The supplied `ecosystem.config.js` runs both processes with separate ports and loopback bindings.
 
 ```bash
-npm run start
-# or
-bun run start
-# or directly:
-./start-prod.sh
-```
-
-**What it does:**
-- Verifies `.next/standalone` production build exists (builds automatically if missing).
-- Starts the **Multiplayer Service** (`mini-services/racing-service/index.ts`) on port `3003`.
-- Starts the **Next.js Standalone Server** (`.next/standalone/server.js`) on port `3000`.
-- Binds to `0.0.0.0` so external traffic and local network clients can connect.
-- Handles `SIGTERM`/`SIGINT` to gracefully shut down both services.
-
----
-
-### Option B: Using PM2 Process Manager (Recommended for Linux/Cloud VPS)
-
-PM2 provides auto-restart on crash, server reboot persistence, and log rotation.
-
-An [`ecosystem.config.js`](./ecosystem.config.js) configuration is pre-configured in the repository:
-
-```bash
-# Install PM2 globally if needed
 npm install -g pm2
-
-# Start both services
 pm2 start ecosystem.config.js
-
-# Check status
 pm2 status
-
-# View live streaming logs
-pm2 logs
-
-# Configure PM2 to start on system boot
+pm2 logs canyon-web # use canyon-multiplayer to inspect the racing service
 pm2 startup
+# Run the exact privileged command printed by pm2 startup, then:
 pm2 save
 ```
 
-**Management commands:**
+Ensure the PM2 service account can find the same Bun executable after reboot. PM2 handles process restarts; log rotation must be configured separately if required.
+
+Manage only this game's processes, especially on a VPS hosting other applications:
+
 ```bash
-pm2 restart all   # Restart both services
-pm2 stop all      # Stop both services
-pm2 reload all    # Zero-downtime reload
+pm2 restart canyon-web --update-env
+pm2 restart canyon-multiplayer --update-env
+pm2 stop canyon-web
+pm2 stop canyon-multiplayer
 ```
 
----
+Schedule multiplayer restarts between races. A rolling reload does not preserve in-memory rooms.
 
-### Option C: Individual Microservice Commands
+### Alternative: foreground production runner
 
-If running via Docker containers, separate systemd units, or manual tabs:
+```bash
+bun run start
+```
 
-1. **Multiplayer Racing Service (Port 3003):**
-   ```bash
-   npm run start:racing
-   # Equivalent:
-   cd mini-services/racing-service && NODE_ENV=production bun index.ts
-   ```
+`start-prod.sh` requires an existing build and installed multiplayer dependencies. It starts both services, stops both on Ctrl+C or SIGTERM, and stops the surviving service if the other exits. It binds to loopback by default, ready for a reverse proxy. It does not install dependencies or rebuild while the server is starting.
 
-2. **Next.js Web Game (Port 3000):**
-   ```bash
-   npm run start:web
-   # Equivalent:
-   NODE_ENV=production PORT=3000 HOSTNAME=0.0.0.0 bun .next/standalone/server.js
-   ```
+Optional exported shell variables for this runner:
 
----
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PORT` | `3000` | Next.js port |
+| `WEB_HOST` | `127.0.0.1` | Next.js bind address; avoids accidentally using the machine's `HOSTNAME` |
+| `RACING_PORT` | `3003` | Multiplayer port |
+| `RACING_HOST` | `127.0.0.1` | Multiplayer bind address |
 
-## 4. Reverse Proxy & SSL Configuration (Nginx / Caddy)
+If you change a port, update the reverse proxy to match. The PM2 config sets these values explicitly; edit that config when using PM2. Standalone service commands (`start:web` / `start:racing`) are available for custom process managers but do not replace proxy configuration.
 
-For public internet deployment with a custom domain and HTTPS (required for PWA 1-click installation):
+## 3. Configure one HTTPS reverse proxy
 
-### Nginx Configuration
+Point your domain's DNS to the VPS. Expose ports 80 and 443; the loopback application ports do not need public access.
 
-Create `/etc/nginx/sites-available/canyon-rush`:
+### Nginx
+
+Replace `yourgame.com` and the certificate paths. Obtain a valid certificate before enabling the HTTPS server block; an Nginx configuration that references missing certificate files will not start.
+
+The `map` directive belongs in Nginx's `http` context, such as a site file included from that context:
 
 ```nginx
+map $http_upgrade $canyon_connection_upgrade {
+    default upgrade;
+    '' close;
+}
+
 server {
     listen 80;
     server_name yourgame.com;
@@ -148,97 +119,110 @@ server {
 }
 
 server {
-    listen 443 ssl http2;
+    listen 443 ssl;
     server_name yourgame.com;
 
-    ssl_certificate     /etc/letsencrypt/live/yourgame.com/fullchain.pem;
+    ssl_certificate /etc/letsencrypt/live/yourgame.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/yourgame.com/privkey.pem;
 
-    # Gzip / Compression
-    gzip on;
-    gzip_types text/plain text/css application/json application/javascript text/xml application/xml application/xml+rss text/javascript image/svg+xml;
-
-    # 1. Next.js Web Game & Static Assets
-    location / {
-        proxy_pass http://127.0.0.1:3000;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-
-    # 2. Multiplayer WebSocket Service (Socket.IO)
     location /socket.io/ {
+        # No trailing URI here: preserve /socket.io/ for the racing service.
         proxy_pass http://127.0.0.1:3003;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
+        proxy_set_header Connection $canyon_connection_upgrade;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_read_timeout 86400;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+        proxy_buffering off;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
     }
 }
 ```
 
-Enable the site and reload Nginx:
+Save this as `/etc/nginx/sites-available/canyon-rush` on distributions that use `sites-available` / `sites-enabled`, enable it, then validate before reloading:
+
 ```bash
-sudo ln -s /etc/nginx/sites-available/canyon-rush /etc/nginx/sites-enabled/
-sudo nginx -t && sudo systemctl reload nginx
+sudo ln -s /etc/nginx/sites-available/canyon-rush /etc/nginx/sites-enabled/canyon-rush
+sudo nginx -t
+sudo systemctl reload nginx
 ```
 
----
+Run the symlink command only once. On distributions using `conf.d`, place the site configuration there instead.
 
-### Caddy Configuration
+### Caddy
 
-If using Caddy (automatic SSL generation via Let's Encrypt):
+Caddy can obtain and renew HTTPS certificates automatically when DNS and ports 80/443 are available:
 
 ```caddyfile
 yourgame.com {
-    # Socket.IO Multiplayer traffic
-    @websockets {
-        path /socket.io/*
+    handle /socket.io/* {
+        reverse_proxy 127.0.0.1:3003
     }
-    reverse_proxy @websockets localhost:3003
-
-    # Web Game Client & Next.js API
-    reverse_proxy localhost:3000
+    handle {
+        reverse_proxy 127.0.0.1:3000
+    }
 }
 ```
 
----
+The repository's `Caddyfile` uses `:81` for a local HTTP gateway. Replace that first line with your public domain for production. Socket.IO is routed by its path; no `XTransformPort` query is required. Validate the Caddy configuration before reloading the service.
 
-## 5. Environment Variables & Database
+## 4. Verify before sharing the game
 
-Ensure `.env` in the root contains the absolute or valid relative path to the SQLite database:
+On the VPS, with both services running:
 
-```env
-DATABASE_URL=file:/path/to/canyon-rush/db/custom.db
-```
-
-To sync or migrate the database:
 ```bash
-bun run db:push
-bun run db:generate
+curl -fsS http://127.0.0.1:3000/ > /dev/null
+curl -fsS 'http://127.0.0.1:3000/api/records?laps=3'
+curl -fsS http://127.0.0.1:3003/health
+curl -fsS 'https://yourgame.com/socket.io/?EIO=4&transport=polling'
 ```
 
----
+The records API should return a `records` array (empty on a new database). Multiplayer health should return `ok: true`. The public Socket.IO polling request should return an Engine.IO handshake beginning with `0{`, rather than HTML or a 404. That checks routing; verify a full race with two browsers or devices as well.
 
-## 6. PWA Installation Notes
+In the browser:
 
-- **HTTPS Required**: Browsers enforce the Secure Context requirement (`https://` or `localhost`) for PWA installation.
-- When deployed with valid SSL, desktop Chrome/Edge will display the **⊕ Install** button in the omnibox, and the in-game **INSTALL GAME** button will trigger the native installation prompt immediately.
-- On iOS Safari, players can tap **Share (⬆️) ➔ Add to Home Screen** to launch the game full-screen without address bars.
+1. Open the game on desktop and mobile, then try a solo race.
+2. Create a multiplayer room, join from a second device, ready up, and start.
+3. Check chat, both players' movement, race results, and return to lobby.
+4. Briefly disconnect one device and verify reconnection.
+5. Check the browser network panel: multiplayer traffic should use `https://yourgame.com/socket.io/` / `wss://yourgame.com/socket.io/`, without public port 3003.
 
+## 5. Local development
 
-## Vercel WebSocket integration (experimental)
+Use a separate development database and apply the migrations, then run:
 
-The repository includes `api/racing.ts` as a Vercel Function entry point, reusing the existing Socket.IO engine without starting a second port. Set `NEXT_PUBLIC_MP_MODE=vercel` in Vercel Project Settings **before building** to connect the client to the same-origin `/api/racing/socket.io` Socket.IO endpoint using WebSocket-only transport. Keep Framework Preset **Next.js**, Root Directory `./`, Build Command `npm run build`, Output Directory **default**, and Install Command `bun install`. The `ecosystem.config.js` PM2 config remains unchanged for VPS deployment.
+```bash
+bun run dev
+```
 
-**Not production-ready for multiplayer yet:** authoritative rooms, race progression, timers, and player reconnect tokens are currently stored in a process-local Map. Players assigned to different Vercel Function instances cannot share the same room. Function recycling can also discard races. Production deployment requires a shared durable room-state coordinator and cross-instance broadcasts, tested under multiple Function instances; adding the Socket.IO Redis adapter alone does not make authoritative game state durable. Database storage also uses local SQLite and requires a persistent production solution for leaderboards.
+`run-all.sh` starts Next.js on port 3000 and multiplayer on port 3003, both bound for LAN testing. Open `http://localhost:3000`, or `http://<your-computer-LAN-IP>:3000` from a phone on the same network. The development client connects directly to port 3003.
 
-Do not assume that the new endpoint provides production multiplayer reliability until these issues are resolved and a live Vercel multi-client test succeeds.
+Source checks:
+
+```bash
+bun run lint
+bun run typecheck
+bun run test
+```
+
+The multiplayer integration tests require Bun on `PATH`.
+
+## 6. Updates, persistence, and installation
+
+Back up PostgreSQL before updates, install with the committed lockfiles, apply `bun run db:deploy`, build, and restart the two named PM2 processes. Keep `.env` and database data outside disposable build output. A source rollback does not automatically roll back database migrations.
+
+HTTPS is required for service workers and PWA installation except on localhost. Installation availability depends on the browser and its install criteria; a native install prompt is not guaranteed immediately. On iOS Safari, use Share → Add to Home Screen.
+
+Records persist in PostgreSQL; active multiplayer rooms do not survive service restarts. Client-side race physics and casual submitted records are not a cheat-proof competitive leaderboard.
