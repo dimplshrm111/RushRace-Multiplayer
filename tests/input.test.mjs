@@ -22,11 +22,12 @@ function withInput(run) {
   }
 }
 
-function control(tagName, role) {
+function control(tagName, role, insideDialog = false) {
   return {
     tagName,
     isContentEditable: false,
     closest(selector) {
+      if (insideDialog && selector.split(", ").includes("[role='dialog']")) return this;
       return selector.split(", ").some((part) => part === tagName.toLowerCase() || part === `[role='${role}']`) ? this : null;
     },
   };
@@ -46,6 +47,26 @@ test("arrow-key driving continues after a camera button takes focus", () => {
     expect(input.sample(0.1).handbrake).toBe(false);
     expect(key("keydown", "Enter", camera).defaultPrevented).toBe(false);
     expect(key("keydown", "Tab", camera).defaultPrevented).toBe(false);
+  });
+});
+
+test("modal buttons cannot drive an online car and HUD driving resumes after focus leaves", () => {
+  withInput((input, key) => {
+    const menuButton = control("BUTTON", undefined, true);
+    expect(key("keydown", "ArrowUp", menuButton).defaultPrevented).toBe(false);
+    expect(key("keydown", "ShiftLeft", menuButton).defaultPrevented).toBe(false);
+    expect(input.sample(0.1)).toMatchObject({ throttle: 0, boost: false });
+    expect(input.buffered("boost")).toBe(false);
+    key("keyup", "ArrowUp", menuButton);
+    key("keyup", "ShiftLeft", menuButton);
+
+    const camera = control("BUTTON");
+    key("keydown", "ArrowUp", camera);
+    key("keydown", "ShiftLeft", camera);
+    expect(input.sample(0.1)).toMatchObject({ throttle: 1, boost: true });
+    key("keyup", "ArrowUp", camera);
+    key("keyup", "ShiftLeft", camera);
+    expect(input.sample(0.1)).toMatchObject({ throttle: 0, boost: false });
   });
 });
 

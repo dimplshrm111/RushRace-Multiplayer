@@ -25,14 +25,9 @@ export function GameDialog({
         asChild
         aria-describedby={undefined}
         onEscapeKeyDown={(event) => {
-          if (event.defaultPrevented) return;
-          // Nested dialogs can unmount while document-capture listeners are
-          // dispatching. Consume this event on the same node as well, so neither
-          // an ancestor dialog nor the game's window listener handles it twice.
+          // Handle Escape in the focused dialog's bubble path below. A parent
+          // must not dismiss through Radix's document capture listener first.
           event.preventDefault();
-          event.stopImmediatePropagation();
-          event.stopPropagation();
-          onClose();
         }}
         onInteractOutside={(event) => event.preventDefault()}
         onCloseAutoFocus={(event) => {
@@ -41,7 +36,15 @@ export function GameDialog({
           if (opener?.isConnected) opener.focus({ preventScroll: true });
         }}
       >
-        <div className={className}>
+        <div
+          className={className}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape") return;
+            event.preventDefault();
+            event.stopPropagation();
+            onClose();
+          }}
+        >
           <DialogPrimitive.Title className="sr-only">{label}</DialogPrimitive.Title>
           {children}
         </div>

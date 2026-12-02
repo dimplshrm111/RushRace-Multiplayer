@@ -48,6 +48,9 @@ export class InputManager {
     // Preserve native activation keys without disabling arrow-key driving when
     // a HUD camera button retains focus. Only arrow-driven widgets own arrows.
     const target = e.target as HTMLElement | null;
+    // Online races keep running behind menus. Dialog keys belong entirely to
+    // their controls and Radix Escape handling, never to the driving inputs.
+    if (target?.closest?.("[role='dialog']")) return;
     if (
       target?.closest?.("button, a[href], [role='button'], [role='radio'], [role='slider'], [role='switch']") &&
       ["Space", "Enter"].includes(e.code)
