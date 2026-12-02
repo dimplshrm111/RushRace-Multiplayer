@@ -98,7 +98,7 @@ export const DIFFICULTIES: Record<Difficulty, DifficultyPreset> = {
     rubberBehind: 0.01,
     aiBoostAggro: 0.85,
     blocking: true,
-    hint: "Ruthless rivals · pro racing line · ~10% win rate",
+    hint: "Fast rivals · precise racing lines · limited boost",
   },
   hard: {
     label: "HARD",
@@ -113,7 +113,7 @@ export const DIFFICULTIES: Record<Difficulty, DifficultyPreset> = {
     rubberBehind: 0.0,
     aiBoostAggro: 1.0,
     blocking: true,
-    hint: "Near-impossible machine pace · 300+ km/h nitro · only 5% win rate · assists off",
+    hint: "Relentless rivals · scarce boost · driving assists off",
   },
 };
 

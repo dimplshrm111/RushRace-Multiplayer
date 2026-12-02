@@ -9,6 +9,7 @@ import { DebrisSystem } from "./debris";
 import { AudioSystem } from "./audio";
 import { InputManager } from "./input";
 import { gameStore } from "./store";
+import { loadPersonalBest, personalBestKeys } from "./personal-bests";
 import { OPPONENT_GRID_LAT, OPPONENTS, Opponent, opponentInput } from "./ai";
 import { RemotePlayer } from "./remote";
 import type { MPRemoteState } from "./net-types";
@@ -35,8 +36,6 @@ export interface EngineCallbacks {
   onCountdown(v: number): void;
   onFinish(r: ResultsData): void;
 }
-
-const GHOST_KEY = "canyonrush.ghost.v1";
 
 interface GhostFrame {
   t: number;
@@ -71,6 +70,8 @@ export class GameEngine {
   private countdownT = 0;
   private countdownShown = -99;
   private raceTime = 0;
+  /** Monotonic local equivalent of the server's GO time; physics has its own bounded dt. */
+  private mpStartAt: number | null = null;
   private lapStart = 0;
   lapsDone = 0;
   private totalLaps = 3;
@@ -382,21 +383,24 @@ export class GameEngine {
     this.bestSplits = [];
     this.ghost = [];
     try {
-      const suffix = this.track.map === "city" ? ".city.v2" : "";
-      const raw = localStorage.getItem("canyonrush.best.v1" + suffix);
-      if (raw) {
-        const d = JSON.parse(raw) as {
-          totalMs: number;
-          bestLapMs: number;
-          splits: number[];
-          laps: number;
-        };
+      const keys = personalBestKeys(this.track.map, this.totalLaps);
+      const d = loadPersonalBest(this.track.map, this.totalLaps);
+      if (d) {
         this.bestTotalMs = d.totalMs;
         this.bestLapMs = d.bestLapMs;
-        this.bestSplits = d.splits ?? [];
+        this.bestSplits = d.splits;
       }
-      const graw = localStorage.getItem(GHOST_KEY + suffix);
-      if (graw) this.ghost = JSON.parse(graw) as GhostFrame[];
+      // A legacy ghost has no lap metadata, so only use it alongside the
+      // matching legacy record; a different class must never inherit it.
+      const graw = localStorage.getItem(keys.ghost) ??
+        (d && !localStorage.getItem(keys.best) ? localStorage.getItem(keys.legacyGhost) : null);
+      if (graw) {
+        const frames: unknown = JSON.parse(graw);
+        if (Array.isArray(frames) && frames.every((frame) => frame &&
+          [frame.t, frame.x, frame.y, frame.z, frame.yaw].every(Number.isFinite))) {
+          this.ghost = frames as GhostFrame[];
+        }
+      }
     } catch {
       /* ignore */
     }
@@ -490,6 +494,7 @@ export class GameEngine {
   }
 
   startRace(laps: number) {
+    this.mpStartAt = null;
     this.track.resetCityBikes();
     this.totalLaps = laps;
     this.loadBest();
@@ -557,6 +562,7 @@ export class GameEngine {
   }
 
   toTitle() {
+    this.mpStartAt = null;
     this.setPhase("title");
     this.physics.place(this.track.N - 10, 0, 0);
     this.ghostCar.group.visible = false;
@@ -577,6 +583,7 @@ export class GameEngine {
   /** Enter/leave a multiplayer session: AI rivals are hidden and network
    *  cars take their place. Single-player flow is untouched when inactive. */
   setMultiplayerSession(active: boolean) {
+    if (!active) this.mpStartAt = null;
     if (this.mpActive === active) return;
     this.mpActive = active;
     if (!active) {
@@ -684,6 +691,9 @@ export class GameEngine {
 
   /** Begin a multiplayer race: server-aligned countdown + shared grid slot. */
   startMultiplayerRace(laps: number, gridIndex: number, goInMs: number) {
+    // Capture the deadline before preparing the scene. Negative offsets retain
+    // elapsed time when a countdown packet arrives after the server's GO.
+    this.mpStartAt = performance.now() + (Number.isFinite(goInMs) ? goInMs : 0);
     this.track.resetCityBikes();
     this.totalLaps = laps;
     this.loadBest();
@@ -715,7 +725,7 @@ export class GameEngine {
     this.ghostRec = [];
     this.ghostRecT = 0;
     this.ghostCar.group.visible = false;
-    this.countdownT = clamp(goInMs / 1000, 0.05, 6);
+    this.countdownT = (this.mpStartAt - performance.now()) / 1000;
     this.countdownShown = -99;
     this.recoverT = 0;
     this.wallWarned.clear();
@@ -737,6 +747,7 @@ export class GameEngine {
    *  DNF and show the final table instead of driving on in a dead race. */
   mpAbortRace() {
     if (this.phase !== "racing" && this.phase !== "countdown") return;
+    this.advanceRaceTime(0);
     this.pushStandings(true);
     const position = this.playerPos;
     this.nextGateK = this.track.gates.length;
@@ -761,6 +772,7 @@ export class GameEngine {
   }
 
   debugSkipCountdown() {
+    this.mpStartAt = this.mpActive ? performance.now() : null;
     this.countdownT = 0;
     this.countdownShown = 0;
     this.setPhase("racing");
@@ -826,9 +838,9 @@ export class GameEngine {
     this.prevSpeed = sp;
     this.noteInput(input.steer, input.brake, this.lastAccel);
 
-    if (this.phase === "countdown") this.updateCountdown(dt);
-    else if (this.phase === "racing") this.updateRacing(dt, input);
-    else if (this.phase === "finished") this.updateFinished(dt);
+    if (this.phase === "countdown") this.updateCountdown(dt, now);
+    else if (this.phase === "racing") this.updateRacing(dt, input, now);
+    else if (this.phase === "finished") this.updateFinished(dt, now);
     else this.updateTitle(dt);
 
     if (this.recoverT > 0) this.recoverT -= dt;
@@ -933,10 +945,13 @@ export class GameEngine {
     this.car.group.visible = wasVisible;
   }
 
-  private updateCountdown(dt: number) {
-    this.countdownT -= dt;
-    const v = Math.ceil(this.countdownT);
-    if (v !== this.countdownShown && v >= 0) {
+  private updateCountdown(dt: number, now = performance.now()) {
+    this.countdownT = this.mpActive && this.mpStartAt != null
+      ? (this.mpStartAt - now) / 1000
+      : this.countdownT - dt;
+    // A throttled frame may skip directly past GO; still emit the GO cue once.
+    const v = Math.max(0, Math.ceil(this.countdownT));
+    if (v !== this.countdownShown) {
       this.countdownShown = v;
       // multiplayer races pre-roll up to ~4s before GO — keep the classic
       // 3·2·1 display and only beep inside the final three
@@ -946,11 +961,23 @@ export class GameEngine {
     if (this.countdownT <= 0) {
       this.setPhase("racing");
       this.raceTime = 0;
+      this.advanceRaceTime(0, now);
       this.lapStart = 0;
     }
   }
 
-  private updateRacing(dt: number, input: DriveInput) {
+  private advanceRaceTime(dt: number, now = performance.now()) {
+    if (this.mpActive && this.mpStartAt != null) {
+      this.raceTime = Math.max(this.raceTime, now - this.mpStartAt, 0);
+    } else {
+      this.raceTime += dt * 1000;
+    }
+  }
+
+  private updateRacing(dt: number, input: DriveInput, now = performance.now()) {
+    // Recovery freezes the car, not the race clock. Solo pause supplies dt=0;
+    // online races keep server-aligned time through pauses and slow frames.
+    this.advanceRaceTime(dt, now);
     if (this.recoverT > 0) {
       // player frozen briefly after recovery — the field keeps racing
       this.updateOpponents(dt, "race");
@@ -959,7 +986,6 @@ export class GameEngine {
     }
     const prevS = this.physics.progressS;
     this.physics.update(input, dt);
-    this.raceTime += dt * 1000;
     this.updateOpponents(dt, "race");
     this.resolveCarCollisions();
     this.updateStandings(dt);
@@ -977,9 +1003,9 @@ export class GameEngine {
 
   private lastWrongWayPopup = -10;
 
-  private updateFinished(dt: number) {
+  private updateFinished(dt: number, now = performance.now()) {
     this.physics.update({ steer: 0, throttle: 0, brake: 0.25, handbrake: false, boost: false }, dt);
-    this.raceTime += dt * 1000; // clock keeps running so the AI field can finish
+    this.advanceRaceTime(dt, now); // clock keeps running so the AI field can finish
     this.updateOpponents(dt, "race");
     this.resolveCarCollisions();
     this.updateStandings(dt);
@@ -1070,23 +1096,14 @@ export class GameEngine {
         this.bestSplits = [...this.splits];
       }
       try {
-        localStorage.setItem(
-          "canyonrush.best.v1" + (this.track.map === "city" ? ".city.v2" : ""),
-          JSON.stringify({
-            totalMs: this.bestTotalMs,
-            bestLapMs: this.bestLapMs,
-            splits: this.bestSplits,
-            laps: this.totalLaps,
-          })
-        );
         if (this.ghost.length > 10) {
-          localStorage.setItem(GHOST_KEY + (this.track.map === "city" ? ".city.v2" : ""), JSON.stringify(this.ghost));
+          localStorage.setItem(personalBestKeys(this.track.map, this.totalLaps).ghost, JSON.stringify(this.ghost));
         }
       } catch {
         /* ignore */
       }
+      store.saveBest({ totalMs: this.bestTotalMs ?? totalMs, bestLapMs: this.bestLapMs ?? bestLap, splits: this.bestSplits, laps: this.totalLaps });
       if (isNewRecord) {
-        store.saveBest({ totalMs, bestLapMs: this.bestLapMs ?? totalMs, splits: this.bestSplits, laps: this.totalLaps });
         store.pushPopup("newrecord", "NEW RECORD!");
       }
       this.audio.finish(isNewRecord);

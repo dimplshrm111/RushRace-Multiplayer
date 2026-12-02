@@ -2,8 +2,9 @@
 
 import { create } from "zustand";
 import { DEFAULT_CAR, type CarModelId } from "./cars";
+import { clearPersonalBests, loadPersonalBest, savePersonalBest, type BestData } from "./personal-bests";
+import { normalizeSettings } from "./settings";
 import {
-  DEFAULT_SETTINGS,
   type GamePhase,
   type GameSettings,
   type ResultsData,
@@ -14,15 +15,7 @@ import {
 
 const SETTINGS_KEY = "canyonrush.settings.v1";
 const TUTORIAL_KEY = "canyonrush.tutorial.v1";
-const BEST_KEY = "canyonrush.best.v1";
 const CAR_KEY = "canyonrush.car.v1";
-
-interface BestData {
-  totalMs: number;
-  bestLapMs: number;
-  splits: number[];
-  laps: number;
-}
 
 interface CarSelection {
   model: CarModelId;
@@ -92,15 +85,11 @@ interface GameStore {
 function loadSettings(): GameSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    if (raw) {
-      const settings = { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<GameSettings>) };
-      if (settings.map !== "city") settings.map = "canyon";
-      return settings;
-    }
+    if (raw) return normalizeSettings(JSON.parse(raw));
   } catch {
     /* ignore */
   }
-  return { ...DEFAULT_SETTINGS };
+  return normalizeSettings(null);
 }
 
 function persistSettings(s: GameSettings) {
@@ -166,13 +155,10 @@ export const useGameStore = create<GameStore>((set, get) => ({
   },
   loadBest: (laps) => {
     try {
-      const raw = localStorage.getItem(get().settings.map === "city" ? `${BEST_KEY}.city.v2` : BEST_KEY);
-      if (raw) {
-        const data = JSON.parse(raw) as BestData;
-        if (data.laps === laps) {
-          set({ bestTotalMs: data.totalMs, bestLapMs: data.bestLapMs });
-          return;
-        }
+      const data = loadPersonalBest(get().settings.map, laps);
+      if (data) {
+        set({ bestTotalMs: data.totalMs, bestLapMs: data.bestLapMs });
+        return;
       }
     } catch {
       /* ignore */
@@ -181,7 +167,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
   },
   saveBest: (data) => {
     try {
-      localStorage.setItem(get().settings.map === "city" ? `${BEST_KEY}.city.v2` : BEST_KEY, JSON.stringify(data));
+      savePersonalBest(get().settings.map, data);
     } catch {
       /* ignore */
     }
@@ -189,7 +175,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
   },
   resetBest: () => {
     try {
-      localStorage.removeItem(get().settings.map === "city" ? `${BEST_KEY}.city.v2` : BEST_KEY);
+      clearPersonalBests(get().settings.map);
     } catch {
       /* ignore */
     }
