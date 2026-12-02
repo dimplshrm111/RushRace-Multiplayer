@@ -405,7 +405,7 @@ export function Lobby({ engineRef }: { engineRef: React.RefObject<GameEngine | n
             ) : room.phase === "results" && isHost ? (
               <button type="button" onClick={() => void rematch()} disabled={busy || connection !== "online"} className="flex items-center justify-center gap-2 rounded-lg border-2 border-[#2b1c12] bg-[#f0641e] px-6 py-3 font-[family-name:var(--font-bungee)] text-xl text-[#fff6e6] shadow-[0_5px_0_#2b1c12] disabled:opacity-50">
                 {busy ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden /> : <RotateCcw className="h-5 w-5" aria-hidden />}
-                PREPARE REMATCH
+                START REMATCH
               </button>
             ) : (
               <div className="flex items-center justify-center gap-2 rounded-lg border-2 border-[#ffb020] bg-[rgba(43,28,18,0.82)] px-4 py-3 text-xs font-black tracking-wider text-[#ffe9c9]">
