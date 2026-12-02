@@ -25,9 +25,12 @@ export function GameDialog({
         asChild
         aria-describedby={undefined}
         onEscapeKeyDown={(event) => {
-          // Radix invokes this only for the topmost dialog. Consume Escape so
-          // the game's window listener cannot also toggle the pause menu.
+          if (event.defaultPrevented) return;
+          // Nested dialogs can unmount while document-capture listeners are
+          // dispatching. Consume this event on the same node as well, so neither
+          // an ancestor dialog nor the game's window listener handles it twice.
           event.preventDefault();
+          event.stopImmediatePropagation();
           event.stopPropagation();
           onClose();
         }}
