@@ -2,6 +2,8 @@
 
 Run the web app, the multiplayer service, and PostgreSQL on a VPS or private network. Nginx or Caddy serves the web app and Socket.IO through the **same public HTTPS origin**.
 
+Automatic Vercel Git deployments are disabled by `git.deploymentEnabled: false` in `vercel.json`. This applies to branches containing this configuration, including `main` after this revision is merged; it does not delete older deployments or disconnect an existing integration. The VPS workflow below requires no Vercel deployment.
+
 | Component | Default internal address | Purpose |
 | --- | --- | --- |
 | Next.js standalone app | `127.0.0.1:3000` | Game UI, static assets, records API |

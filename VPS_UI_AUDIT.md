@@ -2,7 +2,7 @@
 
 Reviewed 2 December 2026, starting from `main` commit `9241fbc`.
 
-This revision prepares the existing game for a single VPS with PostgreSQL and a same-origin reverse proxy. It does not deploy the game or merge changes into `main`. The detailed installation commands are in [DEPLOYMENT.md](./DEPLOYMENT.md).
+This revision prepares the existing game for a single VPS with PostgreSQL and a same-origin reverse proxy. No VPS deployment or merge into `main` was performed. The detailed installation commands are in [DEPLOYMENT.md](./DEPLOYMENT.md).
 
 ## Fixed issues, in review order
 
@@ -33,6 +33,7 @@ This revision prepares the existing game for a single VPS with PostgreSQL and a 
 | 23 | Graphics failure | Failed WebGL initialization could leave an endless loading screen. | The game displays a usable graphics error and reload action. |
 | 24 | Dependencies | The dependency audits reported affected framework, WebSocket, and tooling packages; unused scaffold dependencies enlarged the tree. | Compatible upgrades and lockfile refreshes address the available same-major fixes. Sixteen unreferenced direct dependencies were removed. The remaining tooling advisory is documented below. |
 | 25 | Modal keyboard focus | Tab could reach covered controls, nested Escape could resume a paused race, and a focused HUD button could block arrow-key driving. | Modal overlays trap focus and restore it safely; Escape closes only the focused dialog. Modal keyboard input cannot drive the online car. Ordinary HUD buttons retain native activation while allowing arrow-key driving. |
+| 26 | Automatic hosting integration | Publishing the review branch triggered the repository's existing Vercel Git integration. | `vercel.json` now disables automatic Git deployments for branches containing this revision, so the VPS workflow does not keep generating previews. Existing deployments are separate from this configuration change. |
 
 ## Verification
 
@@ -91,4 +92,8 @@ Framework/WebSocket release references:
 4. Smoke-test graphics and touch controls on physical Android/iOS devices. Emulated touch and software-rendered Chromium do not establish device frame rate or browser-specific installation behavior.
 5. Treat shared records as casual game scores. Client-side physics and client-submitted race records are not an authenticated, cheat-proof competitive ranking system.
 
-No VPS deployment, production migration, or merge is included in this revision.
+## Publication note
+
+The repository's pre-existing Vercel Git integration automatically created a preview for commit `7ec0ff8` during the initial publication of this review branch. It was already `READY` when inspected and targeted the review branch, not production. The added `git.deploymentEnabled: false` setting prevents future automatic Git deployments on branches containing this configuration; see the [official Git configuration documentation](https://vercel.com/docs/project-configuration/git-configuration#gitdeploymentenabled). This setting does not delete the completed preview, affect older deployments, or revoke the integration's repository access.
+
+No VPS deployment, manually initiated production migration, or merge is included in this revision.
