@@ -757,7 +757,7 @@ export class GameEngine {
     this.ghostCar.group.visible = false;
     this.cbs.onFinish({
       totalMs: this.raceTime,
-      bestLapMs: this.lapTimes.length ? Math.min(...this.lapTimes) : this.raceTime,
+      bestLapMs: this.lapTimes.length ? Math.min(...this.lapTimes) : 0,
       topSpeedKmh: Math.round(this.physics.topSpeed),
       driftScore: Math.round(this.physics.driftScore),
       nearMisses: this.physics.nearMisses,

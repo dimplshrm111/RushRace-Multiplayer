@@ -10,24 +10,25 @@ function engineFixture(multiplayer = true) {
   const physicsSteps = [];
   const countdown = [];
   const beeps = [];
+  const finishes = [];
   const noop = () => {};
   const engine = Object.assign(Object.create(GameEngine.prototype), {
     phase: "title", mpActive: multiplayer, mpSpectating: false, paused: false,
     mpStartAt: null, raceTime: 0, lapStart: 0, recoverT: 0, time: 0,
     countdownT: 0, countdownShown: -99, ghost: [], opponents: [], remotes: [],
     settings: { ...DEFAULT_SETTINGS }, wallWarned: new Set(),
-    track: { N: 100, length: 2298, resetCityBikes: noop, setActiveStacks: noop },
-    physics: { progressS: 0, wrongWay: false, place: noop, update: (_input, dt) => physicsSteps.push(dt) },
+    track: { N: 100, length: 2298, gates: [], resetCityBikes: noop, setActiveStacks: noop },
+    physics: { progressS: 0, wrongWay: false, topSpeed: 0, driftScore: 0, nearMisses: 0, place: noop, update: (_input, dt) => physicsSteps.push(dt) },
     car: { group: { visible: true } }, ghostCar: { group: { visible: false } },
     particles: { clearSkids: noop }, scene: { remove: noop },
     audio: { startMusic: noop, setDucked: noop, countdownBeep: go => beeps.push(go) },
-    cbs: { onPhaseChange: noop, onCountdown: value => countdown.push(value), onFinish: noop },
+    cbs: { onPhaseChange: noop, onCountdown: value => countdown.push(value), onFinish: result => finishes.push(result) },
     loadBest: noop, placeRaceGrid: noop, gateAbs: () => 100, pushStandings: noop,
     updateOpponents: noop, resolveCarCollisions: noop, updateStandings: noop,
     syncCarVisual: noop, emitEffects: noop, recordGhost: noop, playGhost: noop,
     checkGates: noop, applySettings: noop, scatterOpponentsOnTrack: noop,
   });
-  return { engine, physicsSteps, countdown, beeps };
+  return { engine, physicsSteps, countdown, beeps, finishes };
 }
 
 describe("race timing independent of rendering and recovery", () => {
@@ -114,5 +115,31 @@ describe("race timing independent of rendering and recovery", () => {
     engine.updateCountdown(3);
     engine.updateRacing(0.02, input, 100000);
     expect(engine.raceTime).toBe(20);
+  });
+
+  test("an aborted race with no completed lap does not invent a best lap from elapsed time", () => {
+    const { engine, finishes } = engineFixture();
+    engine.startMultiplayerRace(3, 0, 0);
+    engine.updateCountdown(1 / 30, engine.mpStartAt + 120000);
+    engine.mpAbortRace();
+    expect(engine.phase).toBe("finished");
+    expect(finishes).toHaveLength(1);
+    expect(finishes[0].dnf).toBe(true);
+    expect(finishes[0].totalMs).toBe(120000);
+    expect(finishes[0].bestLapMs).toBe(0);
+    expect(finishes[0].isNewRecord).toBe(false);
+  });
+
+  test("an aborted race preserves the fastest completed lap", () => {
+    const { engine, finishes } = engineFixture();
+    engine.startMultiplayerRace(3, 0, 0);
+    engine.updateCountdown(1 / 30, engine.mpStartAt + 120000);
+    engine.lapTimes = [64000, 52000];
+    engine.lapsDone = 2;
+    engine.mpAbortRace();
+    expect(finishes).toHaveLength(1);
+    expect(finishes[0].dnf).toBe(true);
+    expect(finishes[0].bestLapMs).toBe(52000);
+    expect(finishes[0].totalMs).toBe(120000);
   });
 });

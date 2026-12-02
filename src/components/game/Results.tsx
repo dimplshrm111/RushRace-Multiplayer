@@ -78,7 +78,7 @@ export function Results({
 
   return (
     <div className="absolute inset-0 z-30 flex items-center justify-center overflow-y-auto bg-[rgba(43,28,18,0.55)] p-4 backdrop-blur-[2px]">
-      <div className="result-anim my-auto max-h-[92vh] overflow-y-auto settings-scroll w-full max-w-lg rounded-xl border-[3px] border-[#2b1c12] bg-gradient-to-b from-[#ffb020]/25 to-[#fff6e6] p-4 sm:p-5 shadow-2xl">
+      <div className="result-anim my-auto max-h-[92vh] overflow-y-auto settings-scroll w-full max-w-lg rounded-xl border-[3px] border-[#2b1c12] bg-[#fff6e6] bg-gradient-to-b from-[#ffb020]/25 to-[#fff6e6] p-4 sm:p-5 shadow-2xl">
         <div className="text-center">
           {data.isNewRecord && (
             <div className="mx-auto mb-2 inline-block -rotate-2 rounded bg-[#2f9e63] px-3 py-1 text-xs font-black tracking-[0.25em] text-[#fff6e6] shadow-lg">
@@ -133,7 +133,7 @@ export function Results({
           <div className="col-span-2 sm:col-span-3">
             <Stat label="TOTAL TIME" value={data.dnf ? "—" : formatTime(data.totalMs)} big />
           </div>
-          <Stat label="BEST LAP" value={formatTime(data.bestLapMs)} />
+          <Stat label="BEST LAP" value={data.bestLapMs > 0 ? formatTime(data.bestLapMs) : "—"} />
           <Stat label="TOP SPEED" value={`${data.topSpeedKmh} KM/H`} />
           <Stat label="DRIFT SCORE" value={String(data.driftScore)} />
           <Stat label="NEAR MISSES" value={String(data.nearMisses)} />
@@ -142,7 +142,7 @@ export function Results({
         </div>
 
         <div className="mt-3 rounded-lg border-2 border-[#2b1c12] bg-[rgba(43,28,18,0.82)] p-3 text-[#fff6e6]">
-          <div className="mb-1 text-[10px] font-black tracking-[0.25em] text-[#ffb020]">CASUAL RECORDS — {data.laps} LAPS</div>
+          <div className="mb-1 text-[10px] font-black tracking-[0.25em] text-[#ffb020]">CASUAL RECORDS — {data.laps} LAP{data.laps > 1 ? "S" : ""}</div>
           <div className="max-h-28 overflow-y-auto settings-scroll pr-1">
             {settings.map === "city" ? (
               <div className="py-1 text-xs font-bold text-[#c9a06a]">CITY PERSONAL BESTS ARE SAVED ON THIS DEVICE</div>
