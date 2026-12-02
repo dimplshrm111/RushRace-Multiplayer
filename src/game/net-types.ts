@@ -16,6 +16,8 @@ export interface MPRoomPlayer {
   connected: boolean;
   grid: number;
   racing: boolean;
+  /** A driver who left or refreshed during the round watches until rematch. */
+  forfeit?: boolean;
   lap: number;
   finishPos: number | null;
   finishMs: number | null;
@@ -81,6 +83,7 @@ export interface MPResultEntry {
 export interface Ack<T = Record<string, never>> {
   ok: boolean;
   error?: string;
+  retryable?: boolean;
   code?: string;
   token?: string;
   pid?: string;
