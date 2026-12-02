@@ -13,6 +13,7 @@ import {
   Pencil,
   Play,
   Radio,
+  RotateCcw,
   Users,
   WifiOff,
 } from "lucide-react";
@@ -82,7 +83,10 @@ export function Lobby({ engineRef }: { engineRef: React.RefObject<GameEngine | n
   const health = useMPStore((s) => s.networkHealth);
   const age = useMPStore((s) => s.networkAgeMs);
   const ping = useMPStore((s) => s.ping);
+  const finalResults = useMPStore((s) => s.finalResults);
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
   const [renameErr, setRenameErr] = useState<string | null>(null);
@@ -109,7 +113,17 @@ export function Lobby({ engineRef }: { engineRef: React.RefObject<GameEngine | n
     return () => clearInterval(iv);
   }, [raceLive, engineRef]);
 
-  const shownStandings = raceLive ? standings : [];
+  const shownStandings: StandingEntry[] = room?.phase === "results" && finalResults
+    ? finalResults.map((result, index) => ({
+        pos: result.pos ?? index + 1,
+        name: result.name,
+        isPlayer: result.pid === myId,
+        color: result.color,
+        timeMs: result.finished ? result.totalMs : null,
+      }))
+    : raceLive ? standings : [];
+
+  useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current); }, []);
 
   useEffect(() => {
     if (renaming) renameInputRef.current?.focus();
@@ -118,13 +132,16 @@ export function Lobby({ engineRef }: { engineRef: React.RefObject<GameEngine | n
   if (!room || !my) return null;
 
   const copyCode = async () => {
+    setCopied(false);
+    setCopyError(false);
     try {
       await navigator.clipboard.writeText(room.code);
+      setCopied(true);
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => setCopied(false), 1600);
     } catch {
-      /* clipboard may be unavailable — the code is displayed anyway */
+      setCopyError(true);
     }
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1600);
   };
 
   const startRename = () => {
@@ -161,6 +178,16 @@ export function Lobby({ engineRef }: { engineRef: React.RefObject<GameEngine | n
     setBusy(false);
   };
 
+  const rematch = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await net.rematch();
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="absolute inset-0 z-40 flex flex-col overflow-y-auto bg-[rgba(43,28,18,0.45)] backdrop-blur-[3px]">
       <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-2 p-2 sm:gap-3 sm:p-5 [@media(max-height:560px)]:gap-1.5 [@media(max-height:560px)]:p-1.5">
@@ -170,7 +197,7 @@ export function Lobby({ engineRef }: { engineRef: React.RefObject<GameEngine | n
             <div>
               <div className="text-[9px] font-black tracking-[0.3em] text-[#ffb020]">ROOM CODE</div>
               <div className="flex items-center gap-2">
-                <span className="font-[family-name:var(--font-bungee)] text-3xl leading-none tracking-[0.12em] text-[#fff6e6]">
+                <span className="select-text cursor-text font-[family-name:var(--font-bungee)] text-3xl leading-none tracking-[0.12em] text-[#fff6e6]">
                   {room.code}
                 </span>
                 <button
@@ -183,6 +210,7 @@ export function Lobby({ engineRef }: { engineRef: React.RefObject<GameEngine | n
                 </button>
               </div>
               {copied && <div className="text-[9px] font-black text-[#2f9e63]">COPIED — SHARE IT!</div>}
+              {copyError && <div role="status" className="mt-1 text-[10px] font-bold text-[#ffb0a5]">Could not copy. Select and copy the room code above.</div>}
             </div>
           </div>
           <div className="flex flex-col items-end gap-1">
@@ -216,7 +244,7 @@ export function Lobby({ engineRef }: { engineRef: React.RefObject<GameEngine | n
           </div>
         )}
 
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[1.1fr_1fr]">
+        <div className="grid flex-1 grid-cols-1 gap-3 lg:min-h-0 lg:grid-cols-[1.1fr_1fr]">
           {/* left: roster + controls */}
           <div className="flex min-h-0 flex-col gap-3">
             <div className="rounded-lg border-2 border-[#2b1c12] bg-[rgba(43,28,18,0.88)] p-3 shadow-lg">
@@ -286,17 +314,17 @@ export function Lobby({ engineRef }: { engineRef: React.RefObject<GameEngine | n
             </div>
 
             {/* spectate standings */}
-            {spectating && shownStandings.length > 1 && (
+            {(spectating || room.phase === "results") && shownStandings.length > 0 && (
               <div className="rounded-lg border-2 border-[#2b1c12] bg-[rgba(43,28,18,0.82)] p-2.5 shadow-lg">
-                <div className="mb-1 text-[10px] font-black tracking-[0.25em] text-[#ffb020]">LIVE STANDINGS</div>
+                <div className="mb-1 text-[10px] font-black tracking-[0.25em] text-[#ffb020]">{room.phase === "results" ? "FINAL RESULTS" : "LIVE STANDINGS"}</div>
                 <div className="flex flex-col gap-0.5">
-                  {standings.map((e) => (
+                  {shownStandings.map((e) => (
                     <div key={e.name + e.pos} className="flex items-center gap-2 text-xs font-bold text-[#fff6e6]">
-                      <span className="w-4 text-right font-[family-name:var(--font-bungee)] text-[#ffb020]">{e.pos}</span>
+                      <span className="w-4 text-right font-[family-name:var(--font-bungee)] text-[#ffb020]">{room.phase === "results" && e.timeMs == null ? "—" : e.pos}</span>
                       <span className="h-2.5 w-2.5 rounded-full border border-[#fff6e6]" style={{ backgroundColor: e.color }} />
                       <span className="flex-1 truncate">{e.name}</span>
                       <span className="tabular-nums text-[11px]">
-                        {e.timeMs != null ? formatTime(e.timeMs) : <span className="text-[#c9a06a]">RACING…</span>}
+                        {e.timeMs != null ? formatTime(e.timeMs) : <span className="text-[#c9a06a]">{room.phase === "results" ? "DNF" : "RACING…"}</span>}
                       </span>
                     </div>
                   ))}
@@ -374,6 +402,11 @@ export function Lobby({ engineRef }: { engineRef: React.RefObject<GameEngine | n
                   </div>
                 )}
               </div>
+            ) : room.phase === "results" && isHost ? (
+              <button type="button" onClick={() => void rematch()} disabled={busy || connection !== "online"} className="flex items-center justify-center gap-2 rounded-lg border-2 border-[#2b1c12] bg-[#f0641e] px-6 py-3 font-[family-name:var(--font-bungee)] text-xl text-[#fff6e6] shadow-[0_5px_0_#2b1c12] disabled:opacity-50">
+                {busy ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden /> : <RotateCcw className="h-5 w-5" aria-hidden />}
+                PREPARE REMATCH
+              </button>
             ) : (
               <div className="flex items-center justify-center gap-2 rounded-lg border-2 border-[#ffb020] bg-[rgba(43,28,18,0.82)] px-4 py-3 text-xs font-black tracking-wider text-[#ffe9c9]">
                 <Flag className="h-4 w-4 text-[#ffb020]" aria-hidden />

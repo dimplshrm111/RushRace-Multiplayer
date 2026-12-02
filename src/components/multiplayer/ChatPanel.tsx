@@ -45,6 +45,8 @@ export function ChatPanel({ variant }: { variant: "lobby" | "race" }) {
   const unread = useMPStore((s) => s.unread);
   const [draft, setDraft] = useState("");
   const [err, setErr] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -52,7 +54,8 @@ export function ChatPanel({ variant }: { variant: "lobby" | "race" }) {
   useEffect(() => {
     const el = listRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [messages.length]);
+    if (variant === "lobby" || chatOpen) useMPStore.getState().markRead();
+  }, [messages, chatOpen, variant]);
 
   // race variant: T toggles (when not already typing), Escape closes
   useEffect(() => {
@@ -76,13 +79,18 @@ export function ChatPanel({ variant }: { variant: "lobby" | "race" }) {
 
   const send = async () => {
     const text = draft.trim();
-    if (!text) return;
+    if (!text || sendingRef.current) return;
+    const submittedDraft = draft;
+    sendingRef.current = true;
+    setSending(true);
     setErr(null);
-    setDraft("");
-    const error = await net.sendChat(text);
-    if (error) {
-      setErr(error);
-      setDraft(text);
+    try {
+      const error = await net.sendChat(text);
+      if (error) setErr(error);
+      else setDraft((current) => current === submittedDraft ? "" : current);
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
     }
   };
 
@@ -104,7 +112,7 @@ export function ChatPanel({ variant }: { variant: "lobby" | "race" }) {
       <button
         type="button"
         onClick={() => setChatOpen(true)}
-        className="pointer-events-auto absolute bottom-3 right-3 z-20 flex items-center gap-2 rounded-full border-2 border-[#2b1c12] bg-[rgba(43,28,18,0.82)] px-3.5 py-2 text-[#fff6e6] shadow-lg backdrop-blur-[2px] transition-transform hover:scale-105 active:scale-95"
+        className="race-chat-trigger pointer-events-auto absolute bottom-3 right-3 z-20 flex items-center gap-2 rounded-full border-2 border-[#2b1c12] bg-[rgba(43,28,18,0.82)] px-3.5 py-2 text-[#fff6e6] shadow-lg backdrop-blur-[2px] transition-transform hover:scale-105 active:scale-95"
         aria-label={`Open chat${unread ? ` (${unread} unread)` : ""}`}
       >
         <MessageSquare className="h-4 w-4 text-[#ffb020]" aria-hidden />
@@ -122,8 +130,7 @@ export function ChatPanel({ variant }: { variant: "lobby" | "race" }) {
   const list = (
     <div
       ref={listRef}
-      className="settings-scroll flex flex-col gap-0.5 overflow-y-auto"
-      style={variant === "lobby" ? { height: "100%" } : { height: 208 }}
+      className={`settings-scroll min-h-0 flex-1 flex flex-col gap-0.5 overflow-y-auto ${variant === "race" ? "h-52" : ""}`}
       role="log"
       aria-live="polite"
       aria-label="Chat messages"
@@ -153,9 +160,9 @@ export function ChatPanel({ variant }: { variant: "lobby" | "race" }) {
       <button
         type="button"
         onClick={() => void send()}
-        disabled={!draft.trim()}
+        disabled={!draft.trim() || sending}
         className="flex items-center justify-center rounded border-2 border-[#2b1c12] bg-[#ffb020] px-2.5 py-1.5 text-[#2b1c12] transition-colors hover:bg-[#ffc84d] disabled:opacity-40"
-        aria-label="Send message"
+        aria-label={sending ? "Sending message" : "Send message"}
       >
         <Send className="h-3.5 w-3.5" />
       </button>
@@ -165,7 +172,7 @@ export function ChatPanel({ variant }: { variant: "lobby" | "race" }) {
   // ---------------------------------------------------------------- race open
   if (variant === "race") {
     return (
-      <div className="pointer-events-auto absolute bottom-3 right-3 z-20 flex w-72 flex-col gap-1.5 rounded-lg border-2 border-[#2b1c12] bg-[rgba(43,28,18,0.88)] p-2 shadow-2xl backdrop-blur-[2px] sm:w-80">
+      <div className="race-chat-panel pointer-events-auto absolute bottom-3 right-3 z-20 flex max-h-[calc(100dvh-1.5rem)] w-72 flex-col gap-1.5 rounded-lg border-2 border-[#2b1c12] bg-[rgba(43,28,18,0.88)] p-2 shadow-2xl backdrop-blur-[2px] sm:w-80">
         <div className="flex items-center justify-between">
           <span className="flex items-center gap-1.5 text-[10px] font-black tracking-[0.25em] text-[#ffb020]">
             <MessageSquare className="h-3.5 w-3.5" aria-hidden /> ROOM CHAT

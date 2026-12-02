@@ -316,7 +316,8 @@ export function HUD({
           </button>
         </div>
         {/* Scissored WebGL canvas viewport */}
-        <div
+        <button
+          type="button"
           id="rear-view-slot"
           onClick={cycleCamera}
           className="block h-[44px] w-[78px] cursor-pointer rounded-b-md border-2 border-t-0 border-[#2b1c12] bg-transparent shadow-lg sm:h-[86px] sm:w-[152px]"

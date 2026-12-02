@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 
 /** On touch devices in portrait, ask the player to rotate to landscape. */
-export function RotatePrompt() {
+export function RotatePrompt({ active = true }: { active?: boolean }) {
   const [portrait, setPortrait] = useState(false);
   const [touch, setTouch] = useState(false);
 
@@ -21,7 +21,7 @@ export function RotatePrompt() {
     };
   }, []);
 
-  if (!touch || !portrait) return null;
+  if (!active || !touch || !portrait) return null;
 
   return (
     <div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-4 bg-[#2b1c12] p-6 text-center">

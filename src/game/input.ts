@@ -44,10 +44,21 @@ export class InputManager {
   }
 
   private handleKeyDown = (e: KeyboardEvent) => {
-    if (this.editableTarget(e)) return; // typing in chat — hands off
+    if (e.defaultPrevented || this.editableTarget(e) || e.code === "Tab") return;
+    // Preserve native activation keys without disabling arrow-key driving when
+    // a HUD camera button retains focus. Only arrow-driven widgets own arrows.
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest?.("button, a[href], [role='button'], [role='radio'], [role='slider'], [role='switch']") &&
+      ["Space", "Enter"].includes(e.code)
+    ) return;
+    if (
+      target?.closest?.("[role='radio'], [role='slider'], [role='tab'], [role='menuitem'], [role='menuitemradio'], [role='menuitemcheckbox'], [role='option'], [role='combobox'], [role='spinbutton']") &&
+      ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"].includes(e.code)
+    ) return;
     const code = e.code;
     if (
-      ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space", "ShiftLeft", "Tab"].includes(code)
+      ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space", "ShiftLeft"].includes(code)
     ) {
       e.preventDefault();
     }
@@ -81,7 +92,7 @@ export class InputManager {
   };
 
   private handleMouseDown = (e: MouseEvent) => {
-    if (!this.mouseSteerEnabled) return;
+    if (!this.mouseSteerEnabled || (e.target as HTMLElement | null)?.tagName !== "CANVAS") return;
     if (e.button === 0) this.mouseDown = true;
   };
 
@@ -90,9 +101,22 @@ export class InputManager {
   };
 
   private handleBlur = () => {
+    this.reset();
+  };
+
+  private handleFocus = (e: FocusEvent) => {
+    if (this.editableTarget(e)) this.reset();
+  };
+
+  /** Release held input when a menu/chat opens or touch controls unmount. */
+  reset() {
     this.keys.clear();
     this.mouseDown = false;
-  };
+    this.touch = { steer: 0, throttle: 0, brake: 0, drift: false, boost: false };
+    this.lastDriftPress = -1;
+    this.lastBoostPress = -1;
+    this.steerCur = 0;
+  }
 
   private fireAction(a: InputAction) {
     const now = performance.now();
@@ -108,6 +132,7 @@ export class InputManager {
     window.addEventListener("mousedown", this.handleMouseDown);
     window.addEventListener("mouseup", this.handleMouseUp);
     window.addEventListener("blur", this.handleBlur);
+    window.addEventListener("focusin", this.handleFocus);
   }
 
   detach() {
@@ -117,6 +142,8 @@ export class InputManager {
     window.removeEventListener("mousedown", this.handleMouseDown);
     window.removeEventListener("mouseup", this.handleMouseUp);
     window.removeEventListener("blur", this.handleBlur);
+    window.removeEventListener("focusin", this.handleFocus);
+    this.reset();
   }
 
   setTouch(t: Partial<TouchState>) {

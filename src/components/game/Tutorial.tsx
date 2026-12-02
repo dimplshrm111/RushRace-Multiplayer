@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { useGameStore } from "@/game/store";
+import { X } from "lucide-react";
+import { GameDialog } from "./GameDialog";
 
 interface Step {
   title: string;
@@ -84,7 +86,11 @@ const STEPS: Step[] = [
   },
 ];
 
-export function Tutorial({ onComplete }: { onComplete: () => void }) {
+export function Tutorial({ onComplete, onClose, startsRace = true }: {
+  onComplete: () => void;
+  onClose: () => void;
+  startsRace?: boolean;
+}) {
   const hint = useGameStore((s) => s.hint);
   const [step, setStep] = useState(0);
   if (hint !== "tutorial") return null;
@@ -92,11 +98,11 @@ export function Tutorial({ onComplete }: { onComplete: () => void }) {
   const last = step === STEPS.length - 1;
 
   return (
-    <div className="absolute inset-0 z-40 flex items-center justify-center bg-[rgba(43,28,18,0.6)] p-4 backdrop-blur-[2px]">
-      <div className="w-full max-w-md rounded-xl border-[3px] border-[#2b1c12] bg-[#fff6e6] p-5 shadow-2xl">
+    <GameDialog label="How to play" onClose={onClose} className="absolute inset-0 z-40 flex items-center justify-center overflow-y-auto bg-[rgba(43,28,18,0.6)] p-4 backdrop-blur-[2px]">
+      <div className="my-auto max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto settings-scroll rounded-xl border-[3px] border-[#2b1c12] bg-[#fff6e6] p-5 shadow-2xl">
         <div className="mb-1 flex items-center justify-between">
           <span className="text-[10px] font-black tracking-[0.3em] text-[#8a6a4e]">HOW TO PLAY</span>
-          <div className="flex gap-1.5">
+          <div className="flex items-center gap-1.5">
             {STEPS.map((_, i) => (
               <span
                 key={i}
@@ -104,6 +110,9 @@ export function Tutorial({ onComplete }: { onComplete: () => void }) {
                 style={{ background: i <= step ? s.accent : "transparent" }}
               />
             ))}
+            <button type="button" onClick={onClose} aria-label="Close tutorial" className="ml-2 rounded p-2 text-[#2b1c12] hover:bg-[#e5d2b3]">
+              <X className="h-4 w-4" aria-hidden />
+            </button>
           </div>
         </div>
         <h2 className="font-[family-name:var(--font-bungee)] text-3xl leading-none" style={{ color: s.accent, textShadow: "0 2px 0 rgba(43,28,18,0.15)" }}>
@@ -121,15 +130,14 @@ export function Tutorial({ onComplete }: { onComplete: () => void }) {
           </button>
           <button
             type="button"
-            autoFocus
             onClick={() => (last ? onComplete() : setStep((v) => v + 1))}
             className="-skew-x-6 rounded-md border-2 border-[#2b1c12] px-6 py-2 text-sm font-black tracking-wider text-[#fff6e6] shadow-[0_4px_0_#2b1c12] transition-all hover:translate-y-0.5 hover:shadow-[0_2px_0_#2b1c12] active:translate-y-1 active:shadow-none"
             style={{ background: s.accent }}
           >
-            <span className="block skew-x-6">{last ? "LET'S RACE!" : "NEXT"}</span>
+            <span className="block skew-x-6">{last ? startsRace ? "LET'S RACE!" : "DONE" : "NEXT"}</span>
           </button>
         </div>
       </div>
-    </div>
+    </GameDialog>
   );
 }

@@ -139,6 +139,15 @@
   .touch-nitro { width: clamp(112px, calc(18vw + 8px), 136px); height: clamp(42px, 12vh, 46px); }
   .touch-gas { width: clamp(64px, 11vw, 80px); height: clamp(94px, 30vh, 112px); }
   .touch-brake, .touch-drift { width: clamp(58px, 10vw, 70px); height: clamp(44px, 14vh, 53px); }
+  /* Keep multiplayer chat clear of the accelerator and brake pedals. */
+  .race-chat-trigger, .race-chat-panel, .race-connection {
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+  }
+  .race-chat-trigger, .race-chat-panel { bottom: max(10px, env(safe-area-inset-bottom, 10px)); }
+  .race-connection { bottom: calc(max(10px, env(safe-area-inset-bottom, 10px)) + 45px); white-space: nowrap; }
+  .race-chat-panel { width: min(22rem, calc(100vw - 2rem)); }
 }
 
 /* ============================================================

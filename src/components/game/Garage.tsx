@@ -7,6 +7,7 @@ import { useMPStore } from "@/game/net-store";
 import { net } from "@/game/net";
 import { getCarPreview } from "@/game/car-preview";
 import { CAR_MODELS, type CarModelDef, type CarModelId } from "@/game/cars";
+import { GameDialog } from "./GameDialog";
 
 function hex(n: number): string {
   return "#" + n.toString(16).padStart(6, "0");
@@ -127,10 +128,10 @@ export function Garage() {
   };
 
   return (
-    <div
+    <GameDialog
+      label="Car garage"
+      onClose={close}
       className="absolute inset-0 z-50 flex flex-col overflow-y-auto bg-[rgba(24,14,8,0.9)] backdrop-blur-[4px]"
-      role="dialog"
-      aria-label="Car garage"
     >
       <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-2.5 p-3 sm:gap-4 sm:p-6 [@media(max-height:560px)]:gap-1.5 [@media(max-height:560px)]:p-2">
         {/* header */}
@@ -261,6 +262,6 @@ export function Garage() {
           </div>
         </div>
       </div>
-    </div>
+    </GameDialog>
   );
 }

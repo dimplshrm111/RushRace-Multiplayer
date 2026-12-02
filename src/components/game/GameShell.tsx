@@ -21,6 +21,7 @@ import { MPHome } from "../multiplayer/MPHome";
 import { Lobby } from "../multiplayer/Lobby";
 import { ChatPanel } from "../multiplayer/ChatPanel";
 import { Garage } from "./Garage";
+import { RECORDS_UPDATED_EVENT } from "./useRecords";
 
 export default function GameShell() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -29,6 +30,10 @@ export default function GameShell() {
   const inputRef = useRef<InputManager | null>(null);
   /** false until the world is built + shaders prewarmed — drives the loading overlay */
   const [ready, setReady] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [tutorialStartsRace, setTutorialStartsRace] = useState(false);
+  const [recordSaveStatus, setRecordSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const recordSaveGeneration = useRef(0);
 
   // PWA service worker registration
   useEffect(() => {
@@ -44,6 +49,7 @@ export default function GameShell() {
   const results = useGameStore((s) => s.results);
   const settings = useGameStore((s) => s.settings);
   const tutorialSeen = useGameStore((s) => s.tutorialSeen);
+  const hint = useGameStore((s) => s.hint);
   const garageOpen = useGameStore((s) => s.garageOpen);
   const carModel = useGameStore((s) => s.carModel);
   const carColor = useGameStore((s) => s.carColor);
@@ -61,6 +67,7 @@ export default function GameShell() {
   const mpConnection = useMPStore((s) => s.connection);
   const mpPing = useMPStore((s) => s.ping);
   const mpToast = useMPStore((s) => s.toast);
+  const mpChatOpen = useMPStore((s) => s.chatOpen);
   const setMPScreen = useMPStore((s) => s.setScreen);
   const clearMPChatOpen = useMPStore((s) => s.setChatOpen);
 
@@ -147,40 +154,60 @@ export default function GameShell() {
     const raf = requestAnimationFrame(() => {
       buildTimer = setTimeout(() => {
         if (cancelled) return;
-        const engine = new GameEngine(canvas, audio, input, {
-          onPhaseChange: (p) => setPhase(p),
-          onCountdown: (v) => setCountdown(v),
-          onFinish: (r: ResultsData) => {
-            setResults(r);
-            if (r.dnf) return; // DNF (server-ended race) — nothing to report
-            // multiplayer: report the validated finish to the room server
-            net.sendFinish(r);
-            // Existing shared records belong to Sunstone Canyon only.
-            if (engine.track.map !== "canyon") return;
-            // persist to the local leaderboard backend (use the MP name when racing online)
-            const mpName = useMPStore.getState().room?.players.find(
-              (p) => p.id === useMPStore.getState().myId
-            )?.name;
-            void fetch("/api/records", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                laps: r.laps,
-                timeMs: Math.round(r.totalMs),
-                bestLapMs: Math.round(r.bestLapMs),
-                topSpeedKmh: r.topSpeedKmh,
-                driftScore: r.driftScore,
-                racerName: net.inRoom && mpName ? mpName : undefined,
-              }),
-            }).catch(() => undefined);
-          },
-        });
-        if (cancelled) {
-          engine.dispose();
-          return;
+        try {
+          const engine = new GameEngine(canvas, audio, input, {
+            onPhaseChange: (p) => {
+              setPhase(p);
+              if (p === "title" || p === "finished") setPaused(false);
+              if (p === "countdown") {
+                recordSaveGeneration.current++;
+                setRecordSaveStatus("idle");
+              }
+            },
+            onCountdown: (v) => setCountdown(v),
+            onFinish: (r: ResultsData) => {
+              setResults(r);
+              if (r.dnf) return; // DNF (server-ended race) — nothing to report
+              // multiplayer: report the validated finish to the room server
+              net.sendFinish(r);
+              // Existing shared records belong to Sunstone Canyon only.
+              if (engine.track.map !== "canyon") return;
+              const generation = recordSaveGeneration.current;
+              setRecordSaveStatus("saving");
+              // persist to the local leaderboard backend (use the MP name when racing online)
+              const mpName = useMPStore.getState().room?.players.find(
+                (p) => p.id === useMPStore.getState().myId
+              )?.name;
+              void fetch("/api/records", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  laps: r.laps,
+                  timeMs: Math.round(r.totalMs),
+                  bestLapMs: Math.round(r.bestLapMs),
+                  topSpeedKmh: r.topSpeedKmh,
+                  driftScore: r.driftScore,
+                  racerName: net.inRoom && mpName ? mpName : undefined,
+                }),
+              }).then((response) => {
+                if (!response.ok) throw new Error("Record could not be saved");
+                if (!cancelled && recordSaveGeneration.current === generation) setRecordSaveStatus("saved");
+                window.dispatchEvent(new Event(RECORDS_UPDATED_EVENT));
+              }).catch(() => {
+                if (!cancelled && recordSaveGeneration.current === generation) setRecordSaveStatus("error");
+              });
+            },
+          });
+          if (cancelled) {
+            engine.dispose();
+            return;
+          }
+          attachEngine(engine);
+          setReady(true);
+        } catch (error) {
+          console.error("Could not initialize the game", error);
+          if (!cancelled) setLoadError(true);
         }
-        attachEngine(engine);
-        setReady(true);
       }, 40);
     });
 
@@ -257,6 +284,7 @@ export default function GameShell() {
       net.detachEngine();
       engineRef.current?.dispose();
       engineRef.current = null;
+      input.detach();
     };
   }, []);
 
@@ -265,6 +293,13 @@ export default function GameShell() {
     if (!net.inRoom) engineRef.current?.setTrack(settings.map);
     engineRef.current?.applySettings(settings);
   }, [settings]);
+
+  // A solo pause must stop the simulation as well as show its menu. Online
+  // races keep running for everyone, so that overlay is explicitly a race menu.
+  useEffect(() => {
+    engineRef.current?.setPaused(paused && !inMPRoom);
+    if (paused || mpChatOpen) inputRef.current?.reset();
+  }, [paused, mpChatOpen, inMPRoom, ready]);
 
   // swap the player's SUV when the garage selection changes (visual only)
   useEffect(() => {
@@ -300,6 +335,7 @@ export default function GameShell() {
 
   const beginFromTitle = () => {
     if (!tutorialSeen) {
+      setTutorialStartsRace(true);
       setPhase("title");
       useGameStore.getState().setHint("tutorial");
     } else {
@@ -311,11 +347,11 @@ export default function GameShell() {
   const connectedCount = mpRoom?.players.filter((p) => p.connected).length ?? 0;
 
   return (
-    <div className="fixed inset-0 overflow-hidden bg-[#f3c98f] select-none" style={{ touchAction: "none" }}>
-      <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" aria-label="Canyon Rush 3D game viewport" />
+    <div className="fixed inset-0 overflow-hidden bg-[#f3c98f] select-none">
+      <canvas ref={canvasRef} className="absolute inset-0 h-full w-full touch-none" aria-label="Canyon Rush 3D game viewport" />
 
       {/* Loading overlay — visible while the canyon is built & shaders prewarm */}
-      {!ready && (
+      {!ready && !loadError && (
         <div
           className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-7 bg-gradient-to-b from-[#ffd9a0] via-[#f3c98f] to-[#e8a86b]"
           role="status"
@@ -343,6 +379,14 @@ export default function GameShell() {
         </div>
       )}
 
+      {loadError && (
+        <div role="alert" className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-4 bg-[#2b1c12] p-6 text-center text-[#fff6e6]">
+          <h1 className="font-[family-name:var(--font-bungee)] text-2xl text-[#ffb020]">COULD NOT START THE GAME</h1>
+          <p className="max-w-md text-sm leading-relaxed">The 3D graphics could not load. Try reloading, or enable hardware acceleration in a browser that supports WebGL.</p>
+          <button type="button" onClick={() => window.location.reload()} className="rounded-md border-2 border-[#fff6e6] bg-[#f0641e] px-6 py-3 font-black">RELOAD GAME</button>
+        </div>
+      )}
+
       {ready && (
         <>
           {/* HUD during countdown/racing */}
@@ -351,14 +395,14 @@ export default function GameShell() {
           )}
 
           {/* Touch controls while countdown/racing on touch devices */}
-          {(phase === "countdown" || phase === "racing") && (
+          {(phase === "countdown" || phase === "racing") && !paused && !mpChatOpen && (
             <TouchControls inputRef={inputRef} engineRef={engineRef} onPause={() => setPaused(true)} />
           )}
 
           {/* multiplayer: connection chip + in-race chat */}
           {inMPRace && !paused && (
             <>
-              <div className="pointer-events-none absolute bottom-[60px] right-3 z-20 flex items-center gap-2 rounded-full border-2 border-[#2b1c12] bg-[rgba(43,28,18,0.72)] px-3 py-1 text-[10px] font-black tracking-wider text-[#fff6e6] shadow-lg">
+              <div className="race-connection pointer-events-none absolute bottom-[60px] right-3 z-20 flex items-center gap-2 rounded-full border-2 border-[#2b1c12] bg-[rgba(43,28,18,0.72)] px-3 py-1 text-[10px] font-black tracking-wider text-[#fff6e6] shadow-lg">
                 <span className="flex items-center gap-1 text-[#ffb020]">
                   <Radio className="h-3 w-3" aria-hidden />
                   {mpConnection === "online" ? "LIVE" : "…"}
@@ -377,7 +421,10 @@ export default function GameShell() {
           {phase === "title" && !paused && mpScreen === "none" && (
             <TitleScreen
               onRace={beginFromTitle}
-              onHowToPlay={() => useGameStore.getState().setHint("tutorial")}
+              onHowToPlay={() => {
+                setTutorialStartsRace(false);
+                useGameStore.getState().setHint("tutorial");
+              }}
               engineRef={engineRef}
             />
           )}
@@ -389,13 +436,15 @@ export default function GameShell() {
           {phase === "title" && inMPRoom && !paused && <Lobby engineRef={engineRef} />}
 
           {/* Tutorial (shown when hint === 'tutorial') */}
-          <Tutorial
+          {hint === "tutorial" && <Tutorial
+            startsRace={tutorialStartsRace}
+            onClose={() => useGameStore.getState().setHint(null)}
             onComplete={() => {
               useGameStore.getState().markTutorialSeen();
               useGameStore.getState().setHint(null);
-              startRace();
+              if (tutorialStartsRace) startRace();
             }}
-          />
+          />}
 
           {/* Pause */}
           {paused && (phase === "racing" || phase === "countdown") && (
@@ -413,6 +462,7 @@ export default function GameShell() {
                 engineRef.current?.toTitle();
               }}
               canRestart={!inMPRoom}
+              multiplayer={inMPRoom}
               quitLabel={inMPRoom ? "BACK TO LOBBY (DNF)" : "QUIT TO TITLE"}
               engineRef={engineRef}
             />
@@ -422,6 +472,7 @@ export default function GameShell() {
           {phase === "finished" && results && (
             <Results
               data={results}
+              recordSaveStatus={recordSaveStatus}
               onRetry={() => engineRef.current?.restart()}
               onTitle={() => engineRef.current?.toTitle()}
               mp={
@@ -459,7 +510,7 @@ export default function GameShell() {
         </div>
       )}
 
-      <RotatePrompt />
+      {!loadError && <RotatePrompt active={phase === "racing" || phase === "countdown"} />}
       <div id="selftest-result" className="sr-only" aria-hidden="true" />
     </div>
   );

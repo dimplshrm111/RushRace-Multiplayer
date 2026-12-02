@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useSyncExternalStore } from "react";
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -13,94 +13,83 @@ export type PWAState =
   | "installed"     // already running as installed PWA
   | "dismissed";    // user dismissed the install prompt
 
-export function usePWA() {
-  const [state, setState] = useState<PWAState>("unavailable");
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+type PWAWindow = Window & { __pwaPrompt?: BeforeInstallPromptEvent | null };
+let installOutcome: PWAState = "unavailable";
+let installing: Promise<boolean> | null = null;
+const listeners = new Set<() => void>();
 
-  useEffect(() => {
-    // 1. Check if running in standalone display mode (installed PWA)
-    const isStandalone =
-      window.matchMedia("(display-mode: standalone)").matches ||
-      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+const notify = () => listeners.forEach((listener) => listener());
+const getServerSnapshot = (): PWAState => "unavailable";
 
-    if (isStandalone) {
-      setState("installed");
-      return;
+function getSnapshot(): PWAState {
+  if (
+    window.matchMedia("(display-mode: standalone)").matches ||
+    (window.navigator as Navigator & { standalone?: boolean }).standalone === true ||
+    installOutcome === "installed"
+  ) return "installed";
+  return (window as PWAWindow).__pwaPrompt ? "installable" : installOutcome;
+}
+
+function subscribe(onChange: () => void) {
+  listeners.add(onChange);
+  const displayMode = window.matchMedia("(display-mode: standalone)");
+  const onPrompt = (event: Event) => {
+    event.preventDefault();
+    if (event.type === "beforeinstallprompt") {
+      (window as PWAWindow).__pwaPrompt = event as BeforeInstallPromptEvent;
     }
+    notify();
+  };
+  const onInstalled = () => {
+    installOutcome = "installed";
+    (window as PWAWindow).__pwaPrompt = null;
+    notify();
+  };
+  window.addEventListener("beforeinstallprompt", onPrompt);
+  window.addEventListener("pwa-prompt-available", onPrompt);
+  window.addEventListener("appinstalled", onInstalled);
+  displayMode.addEventListener("change", onChange);
+  return () => {
+    listeners.delete(onChange);
+    window.removeEventListener("beforeinstallprompt", onPrompt);
+    window.removeEventListener("pwa-prompt-available", onPrompt);
+    window.removeEventListener("appinstalled", onInstalled);
+    displayMode.removeEventListener("change", onChange);
+  };
+}
 
-    // 2. Check if prompt was captured early by root inline script
-    const globalPrompt = (window as unknown as { __pwaPrompt?: BeforeInstallPromptEvent | null }).__pwaPrompt;
-    if (globalPrompt) {
-      setDeferredPrompt(globalPrompt);
-      setState("installable");
-    }
-
-    // 3. Listen for standard event and custom early-notification event
-    const onPrompt = (e: Event) => {
-      e.preventDefault();
-      const promptEvent =
-        (e.type === "beforeinstallprompt" ? (e as BeforeInstallPromptEvent) : null) ||
-        (window as unknown as { __pwaPrompt?: BeforeInstallPromptEvent | null }).__pwaPrompt;
-
-      if (promptEvent) {
-        setDeferredPrompt(promptEvent);
-        setState("installable");
-      }
-    };
-
-    window.addEventListener("beforeinstallprompt", onPrompt);
-    window.addEventListener("pwa-prompt-available", onPrompt);
-
-    const onAppInstalled = () => {
-      setState("installed");
-      setDeferredPrompt(null);
-      (window as unknown as { __pwaPrompt?: null }).__pwaPrompt = null;
-    };
-    window.addEventListener("appinstalled", onAppInstalled);
-
-    return () => {
-      window.removeEventListener("beforeinstallprompt", onPrompt);
-      window.removeEventListener("pwa-prompt-available", onPrompt);
-      window.removeEventListener("appinstalled", onAppInstalled);
-    };
-  }, []);
-
-  const install = useCallback(async (): Promise<boolean> => {
-    const promptToUse =
-      deferredPrompt ||
-      (typeof window !== "undefined"
-        ? (window as unknown as { __pwaPrompt?: BeforeInstallPromptEvent | null }).__pwaPrompt
-        : null);
-
-    if (!promptToUse) return false;
-
+async function installPWA(): Promise<boolean> {
+  if (installing) return installing;
+  const prompt = (window as PWAWindow).__pwaPrompt;
+  if (!prompt) return false;
+  installing = Promise.resolve().then(async () => {
     try {
-      await promptToUse.prompt();
-      const { outcome } = await promptToUse.userChoice;
-      if (outcome === "accepted") {
-        setState("installed");
-        return true;
-      } else {
-        setState("dismissed");
-        return false;
-      }
-    } catch (err) {
-      console.warn("[PWA] Prompt call error:", err);
+      await prompt.prompt();
+      const { outcome } = await prompt.userChoice;
+      installOutcome = outcome === "accepted" ? "installed" : "dismissed";
+      return outcome === "accepted";
+    } catch (error) {
+      installOutcome = "unavailable";
+      console.warn("[PWA] Prompt call error:", error);
       return false;
     } finally {
-      setDeferredPrompt(null);
-      if (typeof window !== "undefined") {
-        (window as unknown as { __pwaPrompt?: null }).__pwaPrompt = null;
-      }
+      // A prompt is one-use. Clear it for every mounted banner/settings panel.
+      if ((window as PWAWindow).__pwaPrompt === prompt) (window as PWAWindow).__pwaPrompt = null;
+      installing = null;
+      notify();
     }
-  }, [deferredPrompt]);
+  });
+  return installing;
+}
 
-  const isInstallable = state === "installable" || deferredPrompt !== null;
-
+export function usePWA() {
+  // React reads captured early prompts and standalone mode before painting,
+  // then subscribes to browser events without synchronous effect setState.
+  const state = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   return {
     state,
     isInstalled: state === "installed",
-    isInstallable,
-    install,
+    isInstallable: state === "installable",
+    install: installPWA,
   };
 }

@@ -1,6 +1,5 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import { Loader2, RotateCcw, Users } from "lucide-react";
 import { useGameStore } from "@/game/store";
 import { useMPStore } from "@/game/net-store";
@@ -8,10 +7,10 @@ import {
   DIFFICULTIES,
   MAP_NAMES,
   formatTime,
-  type RaceRecord,
   type ResultsData,
   type StandingEntry,
 } from "@/game/types";
+import { useRecords } from "./useRecords";
 
 function Stat({ label, value, big = false }: { label: string; value: string; big?: boolean }) {
   return (
@@ -22,18 +21,18 @@ function Stat({ label, value, big = false }: { label: string; value: string; big
   );
 }
 
-function StandingsRow({ entry }: { entry: StandingEntry }) {
+function StandingsRow({ entry, final = false }: { entry: StandingEntry; final?: boolean }) {
   return (
     <div
       className={`flex items-center gap-2 rounded px-2 py-1 text-xs font-bold ${
         entry.isPlayer ? "bg-[rgba(240,100,30,0.25)] text-[#fff6e6]" : "text-[#fff6e6]"
       }`}
     >
-      <span className="w-4 text-right font-[family-name:var(--font-bungee)] text-[#ffb020]">{entry.pos}</span>
+      <span className="w-4 text-right font-[family-name:var(--font-bungee)] text-[#ffb020]">{final && entry.timeMs == null ? "—" : entry.pos}</span>
       <span className="h-3 w-3 shrink-0 rounded-full border border-[#fff6e6]" style={{ backgroundColor: entry.color }} />
       <span className="flex-1 truncate">{entry.name}</span>
       <span className="tabular-nums text-[11px]">
-        {entry.timeMs != null ? formatTime(entry.timeMs) : <span className="text-[#c9a06a]">RACING…</span>}
+        {entry.timeMs != null ? formatTime(entry.timeMs) : <span className="text-[#c9a06a]">{final ? "DNF" : "RACING…"}</span>}
       </span>
     </div>
   );
@@ -52,39 +51,25 @@ export function Results({
   onRetry,
   onTitle,
   mp,
+  recordSaveStatus = "idle",
 }: {
   data: ResultsData;
   onRetry: () => void;
   onTitle: () => void;
   mp?: ResultsMPProps;
+  recordSaveStatus?: "idle" | "saving" | "saved" | "error";
 }) {
-  const [records, setRecords] = useState<RaceRecord[] | null>(null);
   const settings = useGameStore((s) => s.settings);
   const standings = useGameStore((s) => s.standings);
   const finalResults = useMPStore((s) => s.finalResults);
   const myId = useMPStore((s) => s.myId);
-
-  useEffect(() => {
-    let alive = true;
-    if (settings.map === "city") return () => { alive = false; };
-    fetch(`/api/records?laps=${data.laps}`)
-      .then((r) => r.json())
-      .then((d: { records?: RaceRecord[] }) => {
-        if (alive) setRecords(d.records ?? []);
-      })
-      .catch(() => {
-        if (alive) setRecords([]);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [data.laps, settings.map]);
+  const { records, status: recordsStatus } = useRecords(data.laps, settings.map);
 
   const isMP = !!mp?.isMultiplayer;
   const finalRows: StandingEntry[] = isMP
     ? (finalResults ?? []).map((r, i) => ({
         pos: r.pos ?? i + 1,
-        name: r.name + (r.finished ? "" : " — DNF"),
+        name: r.name,
         isPlayer: r.pid === myId,
         color: r.color,
         timeMs: r.totalMs ?? null,
@@ -111,9 +96,9 @@ export function Results({
           <div className="mt-1 flex items-center justify-center gap-2 text-[10px] font-black tracking-[0.3em] text-[#8a6a4e]">
             <span
               className="inline-block rounded bg-[#2b1c12] px-2 py-0.5 font-[family-name:var(--font-bungee)] text-sm tracking-normal text-[#ffb020]"
-              aria-label={`Finished position ${data.position} of ${data.totalCars}`}
+              aria-label={data.dnf ? "Did not finish" : `Finished position ${data.position} of ${data.totalCars}`}
             >
-              P{data.position}/{data.totalCars}
+              {data.dnf ? "DNF" : `P${data.position}/${data.totalCars}`}
             </span>
             <span>
               {MAP_NAMES[settings.map]} ·{" "}
@@ -136,7 +121,7 @@ export function Results({
           </div>
           <div className="flex flex-col gap-0.5">
             {(isMP && finalRows.length ? finalRows : standings).map((e, i) => (
-              <StandingsRow key={e.name + i} entry={e} />
+              <StandingsRow key={e.name + i} entry={e} final={isMP && finalResults != null} />
             ))}
           </div>
           {isMP && finalResults && finalResults.some((r) => !r.finished) && (
@@ -146,7 +131,7 @@ export function Results({
 
         <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3">
           <div className="col-span-2 sm:col-span-3">
-            <Stat label="TOTAL TIME" value={formatTime(data.totalMs)} big />
+            <Stat label="TOTAL TIME" value={data.dnf ? "—" : formatTime(data.totalMs)} big />
           </div>
           <Stat label="BEST LAP" value={formatTime(data.bestLapMs)} />
           <Stat label="TOP SPEED" value={`${data.topSpeedKmh} KM/H`} />
@@ -161,8 +146,10 @@ export function Results({
           <div className="max-h-28 overflow-y-auto settings-scroll pr-1">
             {settings.map === "city" ? (
               <div className="py-1 text-xs font-bold text-[#c9a06a]">CITY PERSONAL BESTS ARE SAVED ON THIS DEVICE</div>
-            ) : records == null ? (
+            ) : recordsStatus === "loading" ? (
               <div className="py-1 text-xs font-bold text-[#c9a06a]">LOADING…</div>
+            ) : recordsStatus === "error" ? (
+              <div role="status" className="py-1 text-xs font-bold text-[#c9a06a]">ONLINE RECORDS ARE TEMPORARILY UNAVAILABLE</div>
             ) : records.length === 0 ? (
               <div className="py-1 text-xs font-bold text-[#c9a06a]">NO RECORDS</div>
             ) : (
@@ -175,12 +162,14 @@ export function Results({
               ))
             )}
           </div>
+          {settings.map === "canyon" && recordSaveStatus === "saving" && <p role="status" className="mt-2 text-[11px] font-bold text-[#c9a06a]">Saving your online record…</p>}
+          {settings.map === "canyon" && recordSaveStatus === "error" && <p role="status" className="mt-2 text-[11px] font-bold text-[#ffb0a5]">Your online record could not be saved. Personal bests remain on this device.</p>}
         </div>
 
         {/* actions */}
         {isMP && mp ? (
           <div className="mt-4 flex flex-col items-center gap-2">
-            <div className="flex items-center justify-center gap-3">
+            <div className="flex flex-wrap items-center justify-center gap-3">
               {mp.isHost ? (
                 <button
                   type="button"

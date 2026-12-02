@@ -3,6 +3,7 @@
 import { Download, X, Share, Smartphone, Laptop, Check } from "lucide-react";
 import { useState } from "react";
 import { usePWA } from "@/hooks/usePWA";
+import { GameDialog } from "./GameDialog";
 
 /**
  * Install Game banner and instructions.
@@ -70,7 +71,7 @@ export function InstallBanner() {
 
       {/* Manual Installation Instructions Modal */}
       {showInstructions && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+        <GameDialog label="Install Canyon Rush" onClose={() => setShowInstructions(false)} className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
           <div className="w-full max-w-sm rounded-2xl border-[3px] border-[#2b1c12] bg-[#fff6e6] p-5 shadow-2xl text-[#2b1c12]">
             <div className="flex items-center justify-between border-b-2 border-[#2b1c12]/20 pb-2">
               <h3 className="font-[family-name:var(--font-bungee)] text-base sm:text-lg text-[#f0641e]">
@@ -79,6 +80,7 @@ export function InstallBanner() {
               <button
                 type="button"
                 onClick={() => setShowInstructions(false)}
+                aria-label="Close installation guide"
                 className="rounded p-1 hover:bg-[#2b1c12]/10"
               >
                 <X className="h-5 w-5" />
@@ -152,7 +154,7 @@ export function InstallBanner() {
               GOT IT!
             </button>
           </div>
-        </div>
+        </GameDialog>
       )}
     </div>
   );
