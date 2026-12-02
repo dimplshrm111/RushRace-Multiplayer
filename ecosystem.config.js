@@ -4,11 +4,11 @@ module.exports = {
       name: "canyon-web",
       cwd: __dirname,
       script: ".next/standalone/server.js",
-      interpreter: "bun", // or "node"
+      interpreter: "bun",
       env: {
         NODE_ENV: "production",
         PORT: 3000,
-        HOSTNAME: "0.0.0.0",
+        HOSTNAME: "127.0.0.1",
       },
       instances: 1,
       autorestart: true,
@@ -21,7 +21,8 @@ module.exports = {
       interpreter: "bun",
       env: {
         NODE_ENV: "production",
-        PORT: 3003,
+        RACING_PORT: 3003,
+        RACING_HOST: "127.0.0.1",
       },
       instances: 1,
       autorestart: true,

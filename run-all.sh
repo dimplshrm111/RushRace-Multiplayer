@@ -1,50 +1,40 @@
 #!/usr/bin/env bash
 
-# CANYON RUSH — Dual Service Runner (Next.js App + Multiplayer Racing Service)
+# CANYON RUSH — Development Web Game + Multiplayer Service
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+cd "$SCRIPT_DIR"
 
 if ! command -v bun >/dev/null 2>&1; then
-  echo "Bun is required. Install Bun and run bun install in the root and mini-services/racing-service."
+  echo "Bun is required. Install Bun and run bun install in the root and mini-services/racing-service." >&2
   exit 1
 fi
-if [ ! -d mini-services/racing-service/node_modules ]; then
-  echo "Install multiplayer dependencies first: (cd mini-services/racing-service && bun install)"
+if [ ! -x node_modules/.bin/next ] || [ ! -d mini-services/racing-service/node_modules ]; then
+  echo "Install dependencies first: bun install && (cd mini-services/racing-service && bun install --frozen-lockfile)" >&2
   exit 1
 fi
 
+SERVICE_PIDS=()
 cleanup() {
-  echo ""
-  echo "Shutting down Canyon Rush services..."
-  kill $(jobs -p) 2>/dev/null
+  trap - EXIT INT TERM
+  if ((${#SERVICE_PIDS[@]})); then
+    kill "${SERVICE_PIDS[@]}" 2>/dev/null || true
+    wait "${SERVICE_PIDS[@]}" 2>/dev/null || true
+  fi
 }
-
 trap cleanup EXIT
-trap 'exit 130' SIGINT
-trap 'exit 143' SIGTERM
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-echo "=========================================================="
-echo "🏎️  STARTING CANYON RUSH (App + Multiplayer Service)"
-echo "=========================================================="
+# The development client expects the racing service on port 3003.
+(cd mini-services/racing-service && exec env RACING_PORT=3003 RACING_HOST=0.0.0.0 bun --hot index.ts) &
+SERVICE_PIDS+=("$!")
+(exec ./node_modules/.bin/next dev -H 0.0.0.0 -p 3000) &
+SERVICE_PIDS+=("$!")
 
-# 1. Start Multiplayer Service on port 3003
-echo "📡 Starting Multiplayer Racing Service (Port 3003)..."
-(cd mini-services/racing-service && bun run dev) &
-RACING_PID=$!
-
-# Wait a brief moment for Socket.IO to bind
-sleep 1
-
-# 2. Start Next.js App on port 3000
-echo "🌐 Starting Next.js Web Game (Port 3000)..."
-./node_modules/.bin/next dev -H 0.0.0.0 -p 3000 &
-NEXT_PID=$!
-
-echo ""
-echo "✅ Both services running:"
-echo "   - Web Game:            http://localhost:3000"
-echo "   - Local Network (LAN): http://192.168.1.38:3000"
-echo "   - Multiplayer Socket:  http://localhost:3003"
-echo ""
+echo "Started development processes: http://localhost:3000 and multiplayer on port 3003."
+echo "For mobile testing, open http://<this-computer-LAN-IP>:3000 on the same network."
 echo "Press Ctrl+C to stop both services."
-echo "=========================================================="
 
-wait -n "$RACING_PID" "$NEXT_PID"
+wait -n "${SERVICE_PIDS[@]}"

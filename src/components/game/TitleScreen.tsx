@@ -13,30 +13,10 @@ import {
   formatTime,
   type Difficulty,
   type MapId,
-  type RaceRecord,
 } from "@/game/types";
 import { SettingsPanel } from "./SettingsPanel";
 import { InstallBanner } from "./InstallBanner";
-
-function useRecords(laps: number, map: MapId) {
-  const [records, setRecords] = useState<RaceRecord[] | null>(null);
-  useEffect(() => {
-    let alive = true;
-    if (map === "city") return () => { alive = false; };
-    fetch(`/api/records?laps=${laps}`)
-      .then((r) => r.json())
-      .then((d: { records?: RaceRecord[] }) => {
-        if (alive) setRecords(d.records ?? []);
-      })
-      .catch(() => {
-        if (alive) setRecords([]);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [laps, map]);
-  return map === "city" ? [] : records;
-}
+import { useRecords } from "./useRecords";
 
 export function TitleScreen({
   onRace,
@@ -52,12 +32,18 @@ export function TitleScreen({
   const setSettings = useGameStore((s) => s.setSettings);
   const bestTotalMs = useGameStore((s) => s.bestTotalMs);
   const bestLapMs = useGameStore((s) => s.bestLapMs);
+  const loadBest = useGameStore((s) => s.loadBest);
   const setMPScreen = useMPStore((s) => s.setScreen);
   const setGarageOpen = useGameStore((s) => s.setGarageOpen);
   const carModel = useGameStore((s) => s.carModel);
   const carColor = useGameStore((s) => s.carColor);
-  const records = useRecords(settings.laps, settings.map);
+  const { records, status: recordsStatus } = useRecords(settings.laps, settings.map);
   const [ready, setReady] = useState(false);
+
+  // Returning from a multiplayer room may have loaded a different lap class.
+  useEffect(() => {
+    loadBest(settings.laps);
+  }, [settings.map, settings.laps, loadBest]);
 
   // wait for the engine's title flythrough to have rendered at least one frame
   useEffect(() => {
@@ -212,8 +198,10 @@ export function TitleScreen({
                   <span className="text-[10px] font-bold text-[#c9a06a]">{settings.laps} LAPS</span>
                 </div>
                 <div className="max-h-28 overflow-y-auto settings-scroll pr-1">
-                  {records == null ? (
+                  {recordsStatus === "loading" ? (
                     <div className="py-2 text-xs font-bold text-[#c9a06a]">LOADING…</div>
+                  ) : recordsStatus === "error" ? (
+                    <div role="status" className="py-2 text-xs font-bold text-[#c9a06a]">ONLINE RECORDS UNAVAILABLE — YOU CAN STILL RACE</div>
                   ) : records.length === 0 ? (
                     <div className="py-2 text-xs font-bold text-[#c9a06a]">{settings.map === "city" ? "PERSONAL BESTS ARE SAVED ON THIS DEVICE" : "NO RECORDS YET — SET THE FIRST ONE!"}</div>
                   ) : (

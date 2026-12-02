@@ -17,6 +17,13 @@ function badRequest(error: string) {
   return NextResponse.json({ ok: false, error }, { status: 400 });
 }
 
+function unavailable() {
+  return NextResponse.json(
+    { ok: false, error: "Shared records are temporarily unavailable. Please try again later." },
+    { status: 503, headers: { "Cache-Control": "no-store", "Retry-After": "30" } },
+  );
+}
+
 function isIntInRange(value: unknown, min: number, max: number): boolean {
   return (
     typeof value === "number" &&
@@ -44,16 +51,20 @@ export async function GET(request: NextRequest) {
     laps = parsed;
   }
 
-  const records = await db.raceRecord.findMany({
-    where: { laps },
-    orderBy: { timeMs: "asc" },
-    take: LEADERBOARD_SIZE,
-  });
-
-  return NextResponse.json(
-    { records },
-    { headers: { "Cache-Control": "no-store" } }
-  );
+  try {
+    const records = await db.raceRecord.findMany({
+      where: { laps },
+      orderBy: { timeMs: "asc" },
+      take: LEADERBOARD_SIZE,
+    });
+    return NextResponse.json(
+      { records },
+      { headers: { "Cache-Control": "no-store" } },
+    );
+  } catch {
+    console.error("[records] Database read failed");
+    return unavailable();
+  }
 }
 
 /**
@@ -133,16 +144,20 @@ export async function POST(request: NextRequest) {
     racerName = trimmed.length > 0 ? trimmed : DEFAULT_RACER_NAME;
   }
 
-  const record = await db.raceRecord.create({
-    data: {
-      racerName,
-      laps,
-      timeMs,
-      bestLapMs,
-      topSpeedKmh: Math.round(topSpeedKmh),
-      driftScore: Math.round(driftScore),
-    },
-  });
-
-  return NextResponse.json({ ok: true, record }, { status: 201 });
+  try {
+    const record = await db.raceRecord.create({
+      data: {
+        racerName,
+        laps,
+        timeMs,
+        bestLapMs,
+        topSpeedKmh: Math.round(topSpeedKmh),
+        driftScore: Math.round(driftScore),
+      },
+    });
+    return NextResponse.json({ ok: true, record }, { status: 201 });
+  } catch {
+    console.error("[records] Database write failed");
+    return unavailable();
+  }
 }

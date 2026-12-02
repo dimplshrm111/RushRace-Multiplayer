@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { InputManager } from "@/game/input";
 import type { GameEngine } from "@/game/engine";
 
@@ -49,26 +49,16 @@ export function TouchControls({
     nitro: false,
   });
 
-  const stateRef = useRef({ steer: 0, throttle: 0, brake: 0, drift: false, boost: false });
   const activeRef = useRef(active);
   const nitroButtonRef = useRef<HTMLButtonElement>(null);
   const nitroFillRef = useRef<HTMLSpanElement>(null);
   const nitroAmountRef = useRef<HTMLSpanElement>(null);
 
-  const set = useCallback(
-    (patch: Partial<typeof stateRef.current>) => {
-      Object.assign(stateRef.current, patch);
-      inputRef.current?.setTouch(stateRef.current);
-    },
-    [inputRef]
-  );
-
   // Global safety net: if window blurs, gesture is cancelled, or visibility changes, release all inputs
   useEffect(() => {
     const releaseAll = () => {
-      stateRef.current = { steer: 0, throttle: 0, brake: 0, drift: false, boost: false };
       activeRef.current = { left: false, right: false, gas: false, brake: false, drift: false, nitro: false };
-      inputRef.current?.setTouch(stateRef.current);
+      inputRef.current?.setTouch({ steer: 0, throttle: 0, brake: 0, drift: false, boost: false });
       setActive({
         left: false,
         right: false,
@@ -86,6 +76,7 @@ export function TouchControls({
       window.removeEventListener("pointercancel", releaseAll);
       window.removeEventListener("blur", releaseAll);
       document.removeEventListener("visibilitychange", releaseAll);
+      inputRef.current?.setTouch({ steer: 0, throttle: 0, brake: 0, drift: false, boost: false });
     };
   }, [inputRef]);
 
@@ -106,41 +97,47 @@ export function TouchControls({
 
   if (!touchMode) return null;
 
-  const makeHold = (
-    key: keyof typeof active,
-    patchOn: Partial<typeof stateRef.current>,
-    patchOff: Partial<typeof stateRef.current>
-  ) => ({
-    onPointerDown: (e: React.PointerEvent) => {
+  const updateControl = (control: string | undefined, pressed: boolean) => {
+    if (!control || !(control in activeRef.current)) return;
+    const next = { ...activeRef.current, [control]: pressed };
+    activeRef.current = next;
+    inputRef.current?.setTouch({
+      steer: next.left === next.right ? 0 : next.left ? -1 : 1,
+      throttle: next.gas ? 1 : 0,
+      brake: next.brake ? 1 : 0,
+      drift: next.drift,
+      boost: next.nitro,
+    });
+    setActive(next);
+  };
+
+  // The same event handlers serve every pedal; no control/ref work runs while
+  // rendering the buttons. Pointer capture keeps multi-touch releases reliable.
+  const holdHandlers = {
+    onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
       e.preventDefault();
       try {
         e.currentTarget.setPointerCapture?.(e.pointerId);
       } catch {}
-      activeRef.current = { ...activeRef.current, [key]: true };
-      const { left, right } = activeRef.current;
-      set(key === "left" || key === "right" ? { steer: left === right ? 0 : left ? -1 : 1 } : patchOn);
-      setActive(activeRef.current);
+      updateControl(e.currentTarget.dataset.control, true);
     },
-    onPointerUp: (e: React.PointerEvent) => {
+    onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
       try {
         e.currentTarget.releasePointerCapture?.(e.pointerId);
       } catch {}
-      activeRef.current = { ...activeRef.current, [key]: false };
-      const { left, right } = activeRef.current;
-      set(key === "left" || key === "right" ? { steer: left === right ? 0 : left ? -1 : 1 } : patchOff);
-      setActive(activeRef.current);
+      updateControl(e.currentTarget.dataset.control, false);
     },
-    onPointerCancel: (e: React.PointerEvent) => {
+    onPointerCancel: (e: React.PointerEvent<HTMLButtonElement>) => {
       try {
         e.currentTarget.releasePointerCapture?.(e.pointerId);
       } catch {}
-      activeRef.current = { ...activeRef.current, [key]: false };
-      const { left, right } = activeRef.current;
-      set(key === "left" || key === "right" ? { steer: left === right ? 0 : left ? -1 : 1 } : patchOff);
-      setActive(activeRef.current);
+      updateControl(e.currentTarget.dataset.control, false);
+    },
+    onLostPointerCapture: (e: React.PointerEvent<HTMLButtonElement>) => {
+      updateControl(e.currentTarget.dataset.control, false);
     },
     onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
-  });
+  };
 
   const baseBtn =
     "pointer-events-auto select-none flex items-center justify-center rounded-2xl border-[3px] border-[#2b1c12] font-[family-name:var(--font-bungee)] text-[#fff6e6] touch-none transition-all duration-75";
@@ -213,7 +210,8 @@ export function TouchControls({
           aria-label="Activate Nitro boost, 100 percent remaining"
           className={`${nitroStyle(active.nitro)} relative overflow-hidden`}
           style={{ touchAction: "none" }}
-          {...makeHold("nitro", { boost: true }, { boost: false })}
+          data-control="nitro"
+          {...holdHandlers}
         >
           <span ref={nitroFillRef} aria-hidden="true" className="pointer-events-none absolute inset-0 origin-left bg-[#ffd269]/45" />
           <span className="relative flex items-center gap-2">⚡ NITRO <span ref={nitroAmountRef} className="tabular-nums">100%</span></span>
@@ -226,7 +224,8 @@ export function TouchControls({
             aria-label="Steer left"
             className={steerStyle(active.left)}
             style={{ touchAction: "none" }}
-            {...makeHold("left", { steer: -1 }, { steer: 0 })}
+            data-control="left"
+            {...holdHandlers}
           >
             ◀
           </button>
@@ -235,7 +234,8 @@ export function TouchControls({
             aria-label="Steer right"
             className={steerStyle(active.right)}
             style={{ touchAction: "none" }}
-            {...makeHold("right", { steer: 1 }, { steer: 0 })}
+            data-control="right"
+            {...holdHandlers}
           >
             ▶
           </button>
@@ -259,7 +259,8 @@ export function TouchControls({
             aria-label="Handbrake / drift"
             className={driftStyle(active.drift)}
             style={{ touchAction: "none" }}
-            {...makeHold("drift", { drift: true }, { drift: false })}
+            data-control="drift"
+            {...holdHandlers}
           >
             DRIFT
           </button>
@@ -268,7 +269,8 @@ export function TouchControls({
             aria-label="Brake / reverse"
             className={brakeStyle(active.brake)}
             style={{ touchAction: "none" }}
-            {...makeHold("brake", { brake: 1 }, { brake: 0 })}
+            data-control="brake"
+            {...holdHandlers}
           >
             BRAKE
           </button>
@@ -280,7 +282,8 @@ export function TouchControls({
           aria-label="Accelerate"
           className={gasStyle(active.gas)}
           style={{ touchAction: "none" }}
-          {...makeHold("gas", { throttle: 1 }, { throttle: 0 })}
+          data-control="gas"
+          {...holdHandlers}
         >
           GAS
         </button>

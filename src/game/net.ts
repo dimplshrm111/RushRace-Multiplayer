@@ -4,13 +4,14 @@
  * Multiplayer client: socket lifecycle, room/chat/race API and the glue
  * between the server and the local game engine.
  *
- * Dev on :3000 and production talk to the racing service on port 3003.
- * The Caddy gateway (:81) forwards with /?XTransformPort=3003.
+ * Development talks to port 3003. Production uses the same-origin reverse
+ * proxy, with an optional explicit endpoint for separate multiplayer hosts.
  */
 import { io, type Socket } from "socket.io-client";
 import { gameStore } from "./store";
 import { mpStore } from "./net-store";
 import { DEFAULT_CAR } from "./cars";
+import { multiplayerEndpoint } from "./net-endpoint";
 import type {
   Ack,
   MPChatMessage,
@@ -24,10 +25,6 @@ import type { MapId, ResultsData } from "./types";
 const NAME_KEY = "canyonrush.mp.name";
 const TOKEN_KEY_PREFIX = "canyonrush.mp.token.";
 const LAST_ROOM_KEY = "canyonrush.mp.lastRoom";
-
-function ackTimeout<T>(ms: number, fallback: T): Promise<T> {
-  return new Promise((resolve) => setTimeout(() => resolve(fallback), ms));
-}
 
 export class NetClient {
   private socket: Socket | null = null;
@@ -64,24 +61,14 @@ export class NetClient {
   private ensureSocket(): Socket {
     if (this.socket) return this.socket;
 
-    // The racing service always listens on port 3003.
-    // Port 81 is the Caddy gateway, which forwards /?XTransformPort=3003.
-    // Everywhere else (including Vercel) dial that port on the page host,
-    // unless NEXT_PUBLIC_MP_URL names the public Socket.IO address.
-    const configured = process.env.NEXT_PUBLIC_MP_URL;
-    const port = typeof window !== "undefined" ? window.location.port : "";
-    const usingVercel = process.env.NEXT_PUBLIC_MP_MODE === "vercel";
-    const serverUrl = configured
-      ? configured
-      : usingVercel
-        ? window.location.origin
-      : port === "81"
-        ? "/?XTransformPort=3003"
-        : `${window.location.protocol}//${window.location.hostname}:3003`;
-
-    const sock = io(serverUrl, {
-      path: usingVercel ? "/api/racing" : "/socket.io/",
-      transports: usingVercel ? ["websocket"] : ["websocket", "polling"],
+    const endpoint = multiplayerEndpoint(window.location, {
+      url: process.env.NEXT_PUBLIC_MP_URL,
+      mode: process.env.NEXT_PUBLIC_MP_MODE,
+      production: process.env.NODE_ENV === "production",
+    });
+    const sock = io(endpoint.url, {
+      path: endpoint.path,
+      transports: endpoint.transports,
       reconnection: true,
       reconnectionAttempts: Infinity,
       reconnectionDelay: 800,
@@ -132,6 +119,12 @@ export class NetClient {
 
     // room state
     sock.on("mp:room", (p: { room: MPRoomState }) => this.onRoom(p.room));
+    sock.on("mp:closed", (p: { reason?: string }) => {
+      this.engine?.toTitle();
+      this.cleanupLocal();
+      mpStore.getState().setScreen("home");
+      mpStore.getState().showToast("info", p.reason ?? "This room has closed. Create or join another room.");
+    });
 
     // chat
     sock.on("mp:chat", (p: { msg: MPChatMessage }) => {
@@ -179,6 +172,7 @@ export class NetClient {
       }
     });
     sock.on("mp:results", (p: { results: MPResultEntry[] }) => {
+      this.clearReports();
       mpStore.getState().setFinalResults(p.results);
       // the server ended the race while we were still driving (timeout or
       // the rest of the field finished) — stop the local car and show the
@@ -190,6 +184,7 @@ export class NetClient {
     });
     sock.on("mp:phase", (p: { phase: string }) => {
       if (p.phase === "lobby") {
+        this.clearReports();
         this.racedThisRound = false;
         const st = mpStore.getState();
         st.setFinalResults(null);
@@ -350,10 +345,10 @@ export class NetClient {
     return false;
   }
 
-  private async rawJoin(code: string, name?: string, token?: string): Promise<boolean> {
+  private async rawJoin(code: string, name?: string, token?: string, resumeRace = true): Promise<boolean> {
     const res = await this.call<{ ok: boolean; error?: string; code?: string; token?: string; pid?: string; room?: MPRoomState }>(
       "mp:join",
-      { code: code.toUpperCase(), name, token }
+      { code: code.toUpperCase(), name, token, resumeRace }
     );
     if (!res.ok || !res.code || !res.token || !res.pid) {
       if (!token) mpStore.getState().showToast("error", res.error ?? "Could not join room");
@@ -426,7 +421,15 @@ export class NetClient {
   async tryRejoin(code: string): Promise<boolean> {
     const token = this.loadToken(code);
     if (!token) return false;
-    return this.rawJoin(code, undefined, token);
+    // A new page no longer has the running physics/timing state. Rejoin the
+    // room as a spectator rather than fabricate a new race from the grid.
+    // Normal socket reconnection keeps the live engine and uses resumeRace=true.
+    const joined = await this.rawJoin(code, undefined, token, false);
+    const state = mpStore.getState();
+    if (joined && state.room?.players.find((p) => p.id === state.myId)?.forfeit) {
+      state.showToast("info", "Race progress was lost after refresh. You can watch and join the next race.");
+    }
+    return joined;
   }
 
   /** Push the local garage selection to the room (server default is
@@ -453,11 +456,13 @@ export class NetClient {
   }
 
   async setReady(ready: boolean): Promise<void> {
-    await this.call("mp:ready", { ready });
+    const res = await this.call("mp:ready", { ready });
+    if (!res.ok) mpStore.getState().showToast("error", res.error ?? "Could not change ready status");
   }
 
   async setLaps(laps: number): Promise<void> {
-    await this.call("mp:settings", { laps });
+    const res = await this.call("mp:settings", { laps });
+    if (!res.ok) mpStore.getState().showToast("error", res.error ?? "Could not change laps");
   }
 
   async setMap(map: MapId): Promise<void> {
@@ -533,6 +538,11 @@ export class NetClient {
         const result = await this.call<Ack>(report.event, report.payload);
         if (generation !== this.reportGeneration) break;
         if (!result.ok) {
+          if (result.retryable === false) {
+            this.reports.shift();
+            mpStore.getState().showToast("error", result.error ?? "Race report was not accepted");
+            continue;
+          }
           this.reportTimer = setTimeout(() => { this.reportTimer = null; void this.flushReports(); }, 2000);
           break;
         }
@@ -661,7 +671,7 @@ export class NetClient {
 
     // session + spectate flags
     eng.setMultiplayerSession(true);
-    eng.setSpectating(!!my && !my.racing && room.phase !== "lobby");
+    eng.setSpectating(!!my && (!my.racing || !!my.forfeit) && room.phase !== "lobby");
 
     // sync remote cars with the roster
     const roster = room.players.filter((p) => p.id !== st.myId);
@@ -673,6 +683,7 @@ export class NetClient {
     }
 
     if (room.phase === "lobby" && prevPhase !== "lobby") {
+      this.clearReports();
       this.racedThisRound = false;
       st.setFinalResults(null);
     }
@@ -681,15 +692,15 @@ export class NetClient {
     if (
       my &&
       my.racing &&
+      !my.forfeit &&
       (room.phase === "countdown" || room.phase === "racing") &&
       !this.racedThisRound &&
       eng.phase !== "countdown" &&
       eng.phase !== "racing" &&
       eng.phase !== "finished"
     ) {
-      const goInMs =
-        room.phase === "countdown" && room.startAt ? this.timeUntilGo(room.startAt) : 0;
-      eng.startMultiplayerRace(room.laps, my.grid, Math.max(0, goInMs));
+      const goInMs = room.startAt ? this.timeUntilGo(room.startAt) : 0;
+      eng.startMultiplayerRace(room.laps, my.grid, goInMs);
       this.racedThisRound = true;
     }
   }
@@ -704,7 +715,7 @@ export class NetClient {
     this.racedThisRound = false;
     eng.resetRemoteRace();
     if (my && my.racing) {
-      const goInMs = Math.max(0, this.timeUntilGo(startAt));
+      const goInMs = this.timeUntilGo(startAt);
       eng.startMultiplayerRace(laps, my.grid, goInMs);
       this.racedThisRound = true;
     } else {

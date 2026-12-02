@@ -7,10 +7,11 @@ import { useGameStore } from "@/game/store";
 import { usePWA } from "@/hooks/usePWA";
 import { DIFFICULTIES, DIFFICULTY_ORDER, PALETTE, type Difficulty } from "@/game/types";
 import { Maximize, Minimize, Download, Check } from "lucide-react";
+import { GameDialog } from "./GameDialog";
 
 function Row({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-4 py-2.5">
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-2.5">
       <div className="flex flex-col">
         <span className="text-sm font-bold tracking-wide text-[#2b1c12]">{label}</span>
         {hint && <span className="text-[11px] leading-tight text-[#8a6a4e]">{hint}</span>}
@@ -24,19 +25,25 @@ function Seg<T extends string | number>({
   value,
   options,
   onChange,
+  label,
+  disabled = false,
 }: {
   value: T;
   options: { v: T; label: string }[];
   onChange: (v: T) => void;
+  label: string;
+  disabled?: boolean;
 }) {
   return (
-    <div className="flex overflow-hidden rounded-md border-2 border-[#2b1c12] bg-[#fff6e6]">
+    <div role="group" aria-label={label} className="flex overflow-hidden rounded-md border-2 border-[#2b1c12] bg-[#fff6e6]">
       {options.map((o) => (
         <button
           key={String(o.v)}
           type="button"
           onClick={() => onChange(o.v)}
-          className={`min-w-11 px-2.5 py-1.5 text-xs font-black tracking-wider transition-colors ${
+          aria-pressed={value === o.v}
+          disabled={disabled}
+          className={`min-w-11 px-2.5 py-1.5 text-xs font-black tracking-wider transition-colors disabled:opacity-50 ${
             value === o.v ? "bg-[#f0641e] text-[#fff6e6]" : "bg-transparent text-[#2b1c12] hover:bg-[#f6e3c2]"
           }`}
         >
@@ -57,6 +64,8 @@ const fullscreenSnapshot = () => Boolean(document.fullscreenElement);
 
 export function SettingsPanel({ compact = false }: { compact?: boolean }) {
   const settings = useGameStore((s) => s.settings);
+  const phase = useGameStore((s) => s.phase);
+  const raceActive = phase === "countdown" || phase === "racing";
   const setSettings = useGameStore((s) => s.setSettings);
   const loadBest = useGameStore((s) => s.loadBest);
   const resetBest = useGameStore((s) => s.resetBest);
@@ -130,7 +139,7 @@ export function SettingsPanel({ compact = false }: { compact?: boolean }) {
 
       {/* Install Guide Modal from Settings */}
       {showInstallGuide && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+        <GameDialog label="Install Canyon Rush" onClose={() => setShowInstallGuide(false)} className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
           <div className="w-full max-w-sm rounded-2xl border-[3px] border-[#2b1c12] bg-[#fff6e6] p-5 shadow-2xl text-[#2b1c12]">
             <h3 className="font-[family-name:var(--font-bungee)] text-base text-[#f0641e] border-b-2 border-[#2b1c12]/20 pb-2">
               INSTALL CANYON RUSH
@@ -151,11 +160,13 @@ export function SettingsPanel({ compact = false }: { compact?: boolean }) {
               GOT IT!
             </button>
           </div>
-        </div>
+        </GameDialog>
       )}
 
-      <Row label="LAPS" hint="Race length">
+      <Row label="LAPS" hint={raceActive ? "Change from the title screen" : "Race length"}>
         <Seg
+          label="Race length"
+          disabled={raceActive}
           value={settings.laps}
           options={[
             { v: 1, label: "1" },
@@ -172,6 +183,8 @@ export function SettingsPanel({ compact = false }: { compact?: boolean }) {
       <div className="h-px bg-[#e5d2b3]" />
       <Row label="DIFFICULTY" hint={DIFFICULTIES[settings.difficulty].hint}>
         <Seg
+          label="Difficulty"
+          disabled={raceActive}
           value={settings.difficulty}
           options={DIFFICULTY_ORDER.map((d) => ({ v: d, label: DIFFICULTIES[d].short }))}
           onChange={(v: Difficulty) => setSettings({ difficulty: v })}
@@ -179,15 +192,16 @@ export function SettingsPanel({ compact = false }: { compact?: boolean }) {
       </Row>
       <div className="h-px bg-[#e5d2b3]" />
       <Row label="STEERING ASSIST" hint="Gentle auto-correct & anti-spin">
-        <Switch checked={settings.assist} onCheckedChange={(v) => setSettings({ assist: v })} />
+        <Switch aria-label="Steering assist" checked={settings.assist} onCheckedChange={(v) => setSettings({ assist: v })} />
       </Row>
       <div className="h-px bg-[#e5d2b3]" />
       <Row label="MOUSE STEERING" hint="Steer with mouse, hold LMB to accelerate">
-        <Switch checked={settings.mouseSteer} onCheckedChange={(v) => setSettings({ mouseSteer: v })} />
+        <Switch aria-label="Mouse steering" checked={settings.mouseSteer} onCheckedChange={(v) => setSettings({ mouseSteer: v })} />
       </Row>
       <div className="h-px bg-[#e5d2b3]" />
       <Row label="CAMERA" hint="Cycle anytime with C / Y">
         <Seg
+          label="Camera angle"
           value={settings.cameraMode}
           options={[
             { v: 0 as const, label: "CHASE" },
@@ -200,6 +214,7 @@ export function SettingsPanel({ compact = false }: { compact?: boolean }) {
       <div className="h-px bg-[#e5d2b3]" />
       <Row label={`MUSIC — ${Math.round(settings.musicVol * 100)}%`}>
         <Slider
+          aria-label="Music volume"
           className="w-36"
           value={[settings.musicVol]}
           min={0}
@@ -211,6 +226,7 @@ export function SettingsPanel({ compact = false }: { compact?: boolean }) {
       <div className="h-px bg-[#e5d2b3]" />
       <Row label={`SOUND FX — ${Math.round(settings.sfxVol * 100)}%`}>
         <Slider
+          aria-label="Sound effects volume"
           className="w-36"
           value={[settings.sfxVol]}
           min={0}
@@ -221,27 +237,23 @@ export function SettingsPanel({ compact = false }: { compact?: boolean }) {
       </Row>
       <div className="h-px bg-[#e5d2b3]" />
       <Row label="RICH PARTICLES">
-        <Switch checked={settings.highParticles} onCheckedChange={(v) => setSettings({ highParticles: v })} />
+        <Switch aria-label="Rich particles" checked={settings.highParticles} onCheckedChange={(v) => setSettings({ highParticles: v })} />
       </Row>
       <div className="h-px bg-[#e5d2b3]" />
       <Row label="SHADOWS" hint="Long canyon shadows">
-        <Switch checked={settings.shadows} onCheckedChange={(v) => setSettings({ shadows: v })} />
+        <Switch aria-label="Shadows" checked={settings.shadows} onCheckedChange={(v) => setSettings({ shadows: v })} />
       </Row>
       <div className="h-px bg-[#e5d2b3]" />
       <div className="flex items-center justify-between py-3">
         <span className="text-sm font-bold text-[#2b1c12]">RESET BEST TIMES</span>
         <button
           type="button"
+          disabled={raceActive}
           onClick={() => {
             resetBest();
-            try {
-              localStorage.removeItem("canyonrush.ghost.v1");
-            } catch {
-              /* ignore */
-            }
             window.location.reload();
           }}
-          className="rounded-md border-2 border-[#2b1c12] bg-[#d64530] px-3 py-1.5 text-xs font-black tracking-wider text-[#fff6e6] transition-transform hover:scale-105 active:scale-95"
+          className="rounded-md border-2 border-[#2b1c12] bg-[#d64530] px-3 py-1.5 text-xs font-black tracking-wider text-[#fff6e6] transition-transform hover:scale-105 active:scale-95 disabled:opacity-50"
           style={{ backgroundColor: PALETTE.uiRed }}
         >
           CLEAR

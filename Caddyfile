@@ -1,24 +1,10 @@
 :81 {
-	@transform_port_query {
-		path /socket.io/*
-		query XTransformPort=3003
-	}
-
-	handle @transform_port_query {
-		reverse_proxy localhost:3003 {
-			header_up Host {host}
-			header_up X-Forwarded-For {remote_host}
-			header_up X-Forwarded-Proto {scheme}
-			header_up X-Real-IP {remote_host}
-		}
+	# For a public VPS, replace :81 with your domain to enable automatic HTTPS.
+	handle /socket.io/* {
+		reverse_proxy 127.0.0.1:3003
 	}
 
 	handle {
-		reverse_proxy localhost:3000 {
-			header_up Host {host}
-			header_up X-Forwarded-For {remote_host}
-			header_up X-Forwarded-Proto {scheme}
-			header_up X-Real-IP {remote_host}
-		}
+		reverse_proxy 127.0.0.1:3000
 	}
 }

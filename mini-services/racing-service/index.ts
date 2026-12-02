@@ -114,6 +114,7 @@ interface Player {
   finishPos: number | null;
   finishMs: number | null;
   bestLapMs: number | null;
+  lapTotalMs: number;
   topSpeedKmh: number | null;
   driftScore: number | null;
   lastProgress: number;
@@ -224,6 +225,11 @@ function num(v: unknown, fallback = 0): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+/** Socket.IO event arguments are untrusted, including a claimed callback. */
+function reply(ack: unknown, response: unknown) {
+  if (typeof ack === "function") ack(response);
+}
+
 function sanitizeState(raw: unknown): RaceState | null {
   if (typeof raw !== "object" || raw === null) return null;
   const r = raw as Record<string, unknown>;
@@ -270,7 +276,7 @@ function roomState(r: Room) {
     laps: r.laps,
     map: r.map,
     maxPlayers: MAX_PLAYERS,
-    startAt: r.phase === "countdown" ? r.startAt : null,
+    startAt: r.phase === "countdown" || r.phase === "racing" ? r.startAt : null,
     players: r.order
       .map((pid) => r.players.get(pid))
       .filter((p): p is Player => !!p)
@@ -284,6 +290,7 @@ function roomState(r: Room) {
         connected: p.connected,
         grid: p.grid,
         racing: p.racing,
+        forfeit: p.forfeit,
         lap: p.lap,
         finishPos: p.finishPos,
         finishMs: p.finishMs,
@@ -369,7 +376,19 @@ function removePlayer(r: Room, p: Player, reason: "left" | "timeout") {
   maybeScheduleCompile(r);
 }
 
-function deleteRoom(r: Room) {
+function deleteRoom(r: Room, reason = "This room has closed. Create or join another room.") {
+  // Tell connected clients before removing their membership. Otherwise an
+  // expired room stays visible while every later action fails with no context.
+  io.to(r.code).emit("mp:closed", { reason });
+  for (const socketId of [...(io.sockets.adapter.rooms.get(r.code) ?? [])]) {
+    const socket = io.sockets.sockets.get(socketId);
+    if (!socket) continue;
+    if ((socket.data as SocketData).roomCode === r.code) {
+      delete (socket.data as SocketData).roomCode;
+      delete (socket.data as SocketData).pid;
+    }
+    socket.leave(r.code);
+  }
   r.goTimer = clearTimer(r.goTimer);
   r.raceTimer = clearTimer(r.raceTimer);
   r.compileTimer = clearTimer(r.compileTimer);
@@ -380,6 +399,17 @@ function deleteRoom(r: Room) {
   r.relayOn = false;
   rooms.delete(r.code);
   console.log(`[room ${r.code}] deleted`);
+}
+
+/** A full page reload has no local physics/clock state to resume safely.
+ * Keep its room slot for the next race and retain any already-earned finish. */
+function spectateAfterReload(r: Room, p: Player, resumeRace: unknown): boolean {
+  if (resumeRace !== false || !p.racing || (r.phase !== "countdown" && r.phase !== "racing")) return false;
+  p.racing = false;
+  p.forfeit = p.finishPos == null;
+  systemChat(r, `${p.name} is now spectating${p.forfeit ? " — DNF this race" : ""}`);
+  maybeScheduleCompile(r);
+  return true;
 }
 
 /** Assign fresh grid slots: connected racers in `order` sequence. */
@@ -408,6 +438,7 @@ function beginCountdown(r: Room) {
     p.finishPos = null;
     p.finishMs = null;
     p.bestLapMs = null;
+    p.lapTotalMs = 0;
     p.topSpeedKmh = null;
     p.driftScore = null;
     p.lastProgress = 0;
@@ -452,7 +483,7 @@ function compileResults(r: Room, fromTimeout = false) {
   r.raceTimer = clearTimer(r.raceTimer);
   const racers = r.order
     .map((pid) => r.players.get(pid)!)
-    .filter((p) => p && (p.racing || p.forfeit));
+    .filter((p) => p && (p.racing || p.forfeit || p.finishPos != null));
   const finished = racers
     .filter((p) => p.finishPos != null)
     .sort((a, b) => (a.finishPos ?? 0) - (b.finishPos ?? 0));
@@ -500,7 +531,7 @@ function returnToLobby(r: Room) {
  *  (finished, forfeited or gone). */
 function maybeScheduleCompile(r: Room) {
   if (r.phase !== "racing") return;
-  const racers = [...r.players.values()].filter((p) => p.racing || p.forfeit);
+  const racers = [...r.players.values()].filter((p) => p.racing || p.forfeit || p.finishPos != null);
   const connectedRacers = racers.filter((p) => p.connected);
   if (connectedRacers.length === 0) {
     // everyone dropped — compile after the reconnect grace window
@@ -581,18 +612,18 @@ io.on("connection", (socket) => {
       const body = (payload ?? {}) as { name?: unknown };
       const name = validName(body.name);
       if (!name) {
-        ack?.({ ok: false, error: "Enter a name (1-14 characters)" });
+        reply(ack, { ok: false, error: "Enter a name (1-14 characters)" });
         return;
       }
       // abuse guards: global room cap + per-socket creation cooldown
       if (rooms.size >= MAX_ROOMS) {
-        ack?.({ ok: false, error: "Server is full of rooms — try again in a moment" });
+        reply(ack, { ok: false, error: "Server is full of rooms — try again in a moment" });
         return;
       }
       const now = Date.now();
       const data = socket.data as SocketData;
       if (data.lastCreateAt && now - data.lastCreateAt < CREATE_COOLDOWN_MS) {
-        ack?.({ ok: false, error: "Slow down — wait a moment before creating another room" });
+        reply(ack, { ok: false, error: "Slow down — wait a moment before creating another room" });
         return;
       }
       detachSocket(socket, "left");
@@ -637,6 +668,7 @@ io.on("connection", (socket) => {
         finishPos: null,
         finishMs: null,
         bestLapMs: null,
+        lapTotalMs: 0,
         topSpeedKmh: null,
         driftScore: null,
         lastProgress: 0,
@@ -655,31 +687,49 @@ io.on("connection", (socket) => {
       (socket.data as SocketData) = { roomCode: code, pid, lastCreateAt: now };
       socket.join(code);
       console.log(`[room ${code}] created by ${name}`);
-      ack?.({ ok: true, code, token: player.token, pid, room: roomState(room) });
+      reply(ack, { ok: true, code, token: player.token, pid, room: roomState(room) });
       socket.emit("mp:room", { room: roomState(room) });
       systemChat(room, `${name} created the room`);
     } catch (err) {
       console.error("mp:create error", err);
-      ack?.({ ok: false, error: "Server error" });
+      reply(ack, { ok: false, error: "Server error" });
     }
   });
 
   // ----- join --------------------------------------------------------------
   socket.on("mp:join", (payload: unknown, ack?: (res: unknown) => void) => {
     try {
-      const body = (payload ?? {}) as { code?: unknown; name?: unknown; token?: unknown };
+      const body = (payload ?? {}) as { code?: unknown; name?: unknown; token?: unknown; resumeRace?: unknown };
       const code = sanitizeText(body.code).toUpperCase();
       if (code.length !== 4) {
-        ack?.({ ok: false, error: "Room code must be 4 characters" });
+        reply(ack, { ok: false, error: "Room code must be 4 characters" });
         return;
       }
       const room = rooms.get(code);
       if (!room) {
         console.warn("[mp:network] room_lookup_failed", {room:code, instance:INSTANCE_ID});
-        ack?.({ ok: false, error: "Room not found on this server — retry", reason: "INSTANCE_ROOM_MISS", instance: INSTANCE_ID });
+        reply(ack, { ok: false, error: "Room not found on this server — retry", reason: "INSTANCE_ROOM_MISS", instance: INSTANCE_ID });
         return;
       }
       const token = typeof body.token === "string" ? body.token : "";
+
+      // A retry after a lost acknowledgement must not remove this socket's
+      // existing player (and delete a room when it is the only player).
+      const current = ctxOf(socket);
+      if (current?.r === room) {
+        if (token && token !== current.p.token) {
+          reply(ack, { ok: false, error: "Invalid room session" });
+          return;
+        }
+        const changed = spectateAfterReload(room, current.p, body.resumeRace);
+        reply(ack, { ok: true, code, token: current.p.token, pid: current.p.id, room: roomState(room) });
+        socket.emit("mp:room", { room: roomState(room) });
+        if (room.phase === "results" && room.lastResults) {
+          socket.emit("mp:results", { results: room.lastResults });
+        }
+        if (changed) broadcastRoom(room);
+        return;
+      }
 
       // --- reconnection path (token match, currently disconnected) ---
       if (token) {
@@ -704,8 +754,9 @@ io.on("connection", (socket) => {
               clearTimeout(p.removeTimer);
               p.removeTimer = null;
             }
-            (socket.data as SocketData) = { roomCode: code, pid: p.id };
+            (socket.data as SocketData) = { ...socket.data, roomCode: code, pid: p.id };
             socket.join(code);
+            spectateAfterReload(room, p, body.resumeRace);
             // self-heal: if the host is gone (mass disconnect edge case),
             // the returning player takes the crown
             if (!room.players.has(room.hostId)) {
@@ -713,7 +764,7 @@ io.on("connection", (socket) => {
               console.log(`[room ${code}] host missing — ${p.name} promoted on rejoin`);
             }
             console.log(`[room ${code}] ${p.name} reconnected`);
-            ack?.({ ok: true, code, token: p.token, pid: p.id, room: roomState(room) });
+            reply(ack, { ok: true, code, token: p.token, pid: p.id, room: roomState(room) });
             socket.emit("mp:room", { room: roomState(room) });
             // a reconnector during the results phase missed the broadcast —
             // replay the stored table so they see how the race ended
@@ -729,12 +780,12 @@ io.on("connection", (socket) => {
 
       // --- fresh join ---
       if (room.players.size >= MAX_PLAYERS) {
-        ack?.({ ok: false, error: `Room is full (${room.players.size}/${MAX_PLAYERS})` });
+        reply(ack, { ok: false, error: `Room is full (${room.players.size}/${MAX_PLAYERS})` });
         return;
       }
       const name = validName(body.name);
       if (!name) {
-        ack?.({ ok: false, error: "Enter a name (1-14 characters)" });
+        reply(ack, { ok: false, error: "Enter a name (1-14 characters)" });
         return;
       }
       detachSocket(socket, "left");
@@ -757,6 +808,7 @@ io.on("connection", (socket) => {
         finishPos: null,
         finishMs: null,
         bestLapMs: null,
+        lapTotalMs: 0,
         topSpeedKmh: null,
         driftScore: null,
         lastProgress: 0,
@@ -770,16 +822,16 @@ io.on("connection", (socket) => {
       };
       room.players.set(pid, player);
       room.order.push(pid);
-      (socket.data as SocketData) = { roomCode: code, pid };
+      (socket.data as SocketData) = { ...socket.data, roomCode: code, pid };
       socket.join(code);
       console.log(`[room ${code}] ${name} joined (${room.players.size}/${MAX_PLAYERS})`);
-      ack?.({ ok: true, code, token: player.token, pid, room: roomState(room) });
+      reply(ack, { ok: true, code, token: player.token, pid, room: roomState(room) });
       socket.emit("mp:room", { room: roomState(room) });
       systemChat(room, `${name} joined the room`);
       broadcastRoom(room);
     } catch (err) {
       console.error("mp:join error", err);
-      ack?.({ ok: false, error: "Server error" });
+      reply(ack, { ok: false, error: "Server error" });
     }
   });
 
@@ -787,10 +839,10 @@ io.on("connection", (socket) => {
   socket.on("mp:leave", (_payload: unknown, ack?: (res: unknown) => void) => {
     try {
       detachSocket(socket, "left");
-      ack?.({ ok: true });
+      reply(ack, { ok: true });
     } catch (err) {
       console.error("mp:leave error", err);
-      ack?.({ ok: false, error: "Server error" });
+      reply(ack, { ok: false, error: "Server error" });
     }
   });
 
@@ -799,28 +851,28 @@ io.on("connection", (socket) => {
     try {
       const ctx = ctxOf(socket);
       if (!ctx) {
-        ack?.({ ok: false, error: "Not in a room" });
+        reply(ack, { ok: false, error: "Not in a room" });
         return;
       }
       const { r, p } = ctx;
       const body = (payload ?? {}) as { name?: unknown };
       const name = validName(body.name);
       if (!name) {
-        ack?.({ ok: false, error: "Name must be 1-14 characters (no bad words)" });
+        reply(ack, { ok: false, error: "Name must be 1-14 characters (no bad words)" });
         return;
       }
       if (name === p.name) {
-        ack?.({ ok: true });
+        reply(ack, { ok: true });
         return;
       }
       const old = p.name;
       p.name = name;
-      ack?.({ ok: true });
+      reply(ack, { ok: true });
       systemChat(r, `${old} is now known as ${name}`);
       broadcastRoom(r);
     } catch (err) {
       console.error("mp:rename error", err);
-      ack?.({ ok: false, error: "Server error" });
+      reply(ack, { ok: false, error: "Server error" });
     }
   });
 
@@ -829,20 +881,20 @@ io.on("connection", (socket) => {
     try {
       const ctx = ctxOf(socket);
       if (!ctx) {
-        ack?.({ ok: false, error: "Not in a room" });
+        reply(ack, { ok: false, error: "Not in a room" });
         return;
       }
       const { r, p } = ctx;
       if (r.phase !== "lobby") {
-        ack?.({ ok: false, error: "Can't change ready during a race" });
+        reply(ack, { ok: false, error: "Can't change ready during a race" });
         return;
       }
       p.ready = !!((payload as { ready?: unknown })?.ready);
-      ack?.({ ok: true });
+      reply(ack, { ok: true });
       broadcastRoom(r);
     } catch (err) {
       console.error("mp:ready error", err);
-      ack?.({ ok: false, error: "Server error" });
+      reply(ack, { ok: false, error: "Server error" });
     }
   });
 
@@ -851,38 +903,38 @@ io.on("connection", (socket) => {
     try {
       const ctx = ctxOf(socket);
       if (!ctx) {
-        ack?.({ ok: false, error: "Not in a room" });
+        reply(ack, { ok: false, error: "Not in a room" });
         return;
       }
       const { r, p } = ctx;
       if (r.hostId !== p.id) {
-        ack?.({ ok: false, error: "Only the host can change settings" });
+        reply(ack, { ok: false, error: "Only the host can change settings" });
         return;
       }
       if (r.phase !== "lobby") {
-        ack?.({ ok: false, error: "Settings are locked outside the lobby" });
+        reply(ack, { ok: false, error: "Settings are locked outside the lobby" });
         return;
       }
       const body = (payload ?? {}) as { laps?: unknown; map?: unknown };
       const laps = Math.round(num(body.laps, r.laps));
       if (laps < 1 || laps > 5) {
-        ack?.({ ok: false, error: "Laps must be 1-5" });
+        reply(ack, { ok: false, error: "Laps must be 1-5" });
         return;
       }
       if (body.map !== undefined) {
         if (body.map !== "canyon" && body.map !== "city") {
-          ack?.({ ok: false, error: "Unknown track" });
+          reply(ack, { ok: false, error: "Unknown track" });
           return;
         }
         r.map = body.map;
         r.trackLength = TRACK_LENGTHS[r.map];
       }
       r.laps = laps;
-      ack?.({ ok: true });
+      reply(ack, { ok: true });
       broadcastRoom(r);
     } catch (err) {
       console.error("mp:settings error", err);
-      ack?.({ ok: false, error: "Server error" });
+      reply(ack, { ok: false, error: "Server error" });
     }
   });
 
@@ -891,33 +943,33 @@ io.on("connection", (socket) => {
     try {
       const ctx = ctxOf(socket);
       if (!ctx) {
-        ack?.({ ok: false, error: "Not in a room" });
+        reply(ack, { ok: false, error: "Not in a room" });
         return;
       }
       const { r, p } = ctx;
       const raw = (payload as { text?: unknown })?.text;
       if (typeof raw !== "string") {
-        ack?.({ ok: false, error: "Invalid message" });
+        reply(ack, { ok: false, error: "Invalid message" });
         return;
       }
       const text = sanitizeText(raw).slice(0, CHAT_MAX_LEN);
       if (!text) {
-        ack?.({ ok: false, error: "Message is empty" });
+        reply(ack, { ok: false, error: "Message is empty" });
         return;
       }
       // anti-spam: max CHAT_MAX_IN_WINDOW messages per window
       const now = Date.now();
       p.chatTimes = p.chatTimes.filter((t) => now - t < CHAT_WINDOW_MS);
       if (p.chatTimes.length >= CHAT_MAX_IN_WINDOW) {
-        ack?.({ ok: false, error: "Slow down — too many messages" });
+        reply(ack, { ok: false, error: "Slow down — too many messages" });
         return;
       }
       p.chatTimes.push(now);
-      ack?.({ ok: true });
+      reply(ack, { ok: true });
       io.to(r.code).emit("mp:chat", { msg: chatMsg(p, maskProfanity(text)) });
     } catch (err) {
       console.error("mp:chat error", err);
-      ack?.({ ok: false, error: "Server error" });
+      reply(ack, { ok: false, error: "Server error" });
     }
   });
 
@@ -926,41 +978,41 @@ io.on("connection", (socket) => {
     try {
       const ctx = ctxOf(socket);
       if (!ctx) {
-        ack?.({ ok: false, error: "Not in a room" });
+        reply(ack, { ok: false, error: "Not in a room" });
         return;
       }
       const { r, p } = ctx;
       if (r.hostId !== p.id) {
-        ack?.({ ok: false, error: "Only the host can start the race" });
+        reply(ack, { ok: false, error: "Only the host can start the race" });
         return;
       }
       if (r.phase !== "lobby") {
-        ack?.({ ok: false, error: "Race already running" });
+        reply(ack, { ok: false, error: "Race already running" });
         return;
       }
       const connected = [...r.players.values()].filter((pl) => pl.connected);
       if (connected.length < 1) {
-        ack?.({ ok: false, error: "Not enough players" });
+        reply(ack, { ok: false, error: "Not enough players" });
         return;
       }
       const notReady = connected.filter((pl) => !pl.ready);
       if (notReady.length > 0) {
-        ack?.({ ok: false, error: `Waiting for ${notReady.length} player(s) to ready up` });
+        reply(ack, { ok: false, error: `Waiting for ${notReady.length} player(s) to ready up` });
         return;
       }
       const body = (payload ?? {}) as { laps?: unknown };
       const laps = Math.round(num(body.laps, r.laps));
       if (laps < 1 || laps > 5) {
-        ack?.({ ok: false, error: "Laps must be 1-5" });
+        reply(ack, { ok: false, error: "Laps must be 1-5" });
         return;
       }
       r.laps = laps;
       r.trackLength = TRACK_LENGTHS[r.map];
-      ack?.({ ok: true });
+      reply(ack, { ok: true });
       beginCountdown(r);
     } catch (err) {
       console.error("mp:start error", err);
-      ack?.({ ok: false, error: "Server error" });
+      reply(ack, { ok: false, error: "Server error" });
     }
   });
 
@@ -969,16 +1021,16 @@ io.on("connection", (socket) => {
     try {
       const ctx = ctxOf(socket);
       if (!ctx) {
-        ack?.({ ok: false, error: "Not in a room" });
+        reply(ack, { ok: false, error: "Not in a room" });
         return;
       }
       const { r, p } = ctx;
       if (r.hostId !== p.id) {
-        ack?.({ ok: false, error: "Only the host can start a rematch" });
+        reply(ack, { ok: false, error: "Only the host can start a rematch" });
         return;
       }
       if (r.phase !== "results") {
-        ack?.({ ok: false, error: "Rematch is available on the results screen" });
+        reply(ack, { ok: false, error: "Rematch is available on the results screen" });
         return;
       }
       // new grid: finish order first (winner on pole), DNFs by progress
@@ -993,11 +1045,11 @@ io.on("connection", (socket) => {
           return 0;
         })
         .map((pl) => pl.id);
-      ack?.({ ok: true });
+      reply(ack, { ok: true });
       beginCountdown(r);
     } catch (err) {
       console.error("mp:rematch error", err);
-      ack?.({ ok: false, error: "Server error" });
+      reply(ack, { ok: false, error: "Server error" });
     }
   });
 
@@ -1022,6 +1074,8 @@ io.on("connection", (socket) => {
       if (r.phase === "countdown") {
         if (!p.anchor) p.anchor = st;
         p.lastState = { ...p.anchor, lap: 0, prog: p.anchor.prog };
+        p.lastProgress = p.anchor.prog;
+        p.lapProgBase = p.anchor.prog;
       }
     } catch (err) {
       console.error("mp:state error", err);
@@ -1030,56 +1084,84 @@ io.on("connection", (socket) => {
 
   // ----- lap report (validated) ----------------------------------------------
   socket.on("mp:lap", (payload: unknown, ack?: (res: unknown) => void) => {
+    const reject = (error: string, retryable = false) => reply(ack, { ok: false, error, retryable });
     try {
       const ctx = ctxOf(socket);
-      if (!ctx) return;
+      if (!ctx) { reject("Not in a room", true); return; }
       const { r, p } = ctx;
-      if (r.phase !== "racing" || !p.racing) return;
+      if (r.phase !== "racing" || !p.racing || p.forfeit) {
+        reject("This race is no longer accepting lap reports");
+        return;
+      }
       const body = (payload ?? {}) as { lap?: unknown; lapMs?: unknown; prog?: unknown };
-      const lap = Math.round(num(body.lap, -1));
-      const lapMs = num(body.lapMs, 0);
+      if (typeof body.lap !== "number" || !Number.isInteger(body.lap) || body.lap < 1 || body.lap > r.laps) {
+        reject("Invalid lap number");
+        return;
+      }
+      const lap = body.lap;
+      const lapMs = typeof body.lapMs === "number" && Number.isFinite(body.lapMs) ? body.lapMs : 0;
       // Acknowledgements may be lost during reconnect; duplicate reports are safe.
-      if (lap > 0 && lap <= p.lap) { ack?.({ ok: true }); return; }
-      if (lap !== p.lap + 1) return; // out of order / duplicate
-      if (lapMs < MIN_LAP_MS) return; // impossible lap time
-      if (Date.now() - r.raceStartedAt < lap * MIN_LAP_MS) return;
-      if (lapMs > Date.now() - r.raceStartedAt + 3000) return; // faster than wall clock
-      if (p.lapProgBase == null) return;
-      // distance travelled this lap — the lap payload's own progress is merged
-      // with the state stream so a just-missed state tick can't reject a lap
-      const progNow = Math.max(p.lastProgress, clampAbs(num(body.prog, p.lastProgress), 1e7));
-      if (progNow - p.lapProgBase < r.trackLength * 0.75) return; // not enough distance
-      p.lastProgress = progNow;
+      if (lap > 0 && lap <= p.lap) { reply(ack, { ok: true }); return; }
+      if (lap !== p.lap + 1) { reject("Previous lap has not been accepted", true); return; }
+      if (lapMs < MIN_LAP_MS) { reject("Lap time is below the minimum"); return; }
+      const elapsed = Date.now() - r.raceStartedAt;
+      if (elapsed < lap * MIN_LAP_MS || p.lapTotalMs + lapMs > elapsed + 3000) {
+        reject("Lap time is ahead of the server clock", true);
+        return;
+      }
+      if (p.lapProgBase == null) { reject("Waiting for race position", true); return; }
+      // Use the position captured at the lap boundary. A reliable lap report
+      // can arrive after newer disposable position updates on reconnect; using
+      // that newer position as the boundary would steal the next lap's distance.
+      const progNow = clampAbs(num(body.prog, p.lastProgress), 1e7);
+      if (progNow - p.lapProgBase < r.trackLength * 0.75) {
+        reject("Lap distance is incomplete");
+        return;
+      }
+      p.lastProgress = Math.max(p.lastProgress, progNow);
       p.lap++;
-      p.lapProgBase = p.lastProgress;
+      p.lapTotalMs += lapMs;
+      p.lapProgBase = progNow;
       if (p.bestLapMs == null || lapMs < p.bestLapMs) p.bestLapMs = lapMs;
-      ack?.({ ok: true });
+      reply(ack, { ok: true });
       io.to(r.code).emit("mp:lap", { pid: p.id, lap: p.lap, lapMs, name: p.name });
     } catch (err) {
       console.error("mp:lap error", err);
+      reject("Invalid lap report");
     }
   });
 
   // ----- finish report (validated, position assigned server-side) -------------
   socket.on("mp:finish", (payload: unknown, ack?: (res: unknown) => void) => {
+    const reject = (error: string, retryable = false) => reply(ack, { ok: false, error, retryable });
     try {
       const ctx = ctxOf(socket);
-      if (!ctx) return;
+      if (!ctx) { reject("Not in a room", true); return; }
       const { r, p } = ctx;
-      if (r.phase !== "racing" || !p.racing) return;
-      if (p.finishPos != null) { ack?.({ ok: true }); return; }
+      // Lost finish acknowledgements can be retried after results compile.
+      if (p.finishPos != null) { reply(ack, { ok: true }); return; }
+      if (r.phase !== "racing" || !p.racing || p.forfeit) {
+        reject("This race is no longer accepting finish reports");
+        return;
+      }
       const body = (payload ?? {}) as Record<string, unknown>;
-      const totalMs = num(body.totalMs, -1);
-      if (totalMs < r.laps * MIN_LAP_MS) return; // impossible total
+      const totalMs = typeof body.totalMs === "number" && Number.isFinite(body.totalMs) ? body.totalMs : -1;
+      if (totalMs < r.laps * MIN_LAP_MS) { reject("Total time is below the minimum"); return; }
       const serverElapsed = Date.now() - r.raceStartedAt;
-      if (totalMs > serverElapsed + 3000) return; // future time = reject
-      if (p.lap < r.laps) return; // laps not validated yet
+      if (totalMs > serverElapsed + 3000) { reject("Finish time is ahead of the server clock", true); return; }
+      if (p.lap < r.laps) { reject("Not all laps have been accepted", true); return; }
+      // Clients round each lap and total independently: allow at most one ms
+      // per lap, rather than accepting a finish faster than its validated laps.
+      if (Math.abs(totalMs - p.lapTotalMs) > r.laps) {
+        reject("Finish time does not match the accepted lap times");
+        return;
+      }
       p.finishMs = totalMs;
       // Keep the best lap accepted by the server rather than replacing it.
       p.topSpeedKmh = clampRange(num(body.topSpeedKmh, 0), 0, 500);
       p.driftScore = clampRange(num(body.driftScore, 0), 0, 1e7);
       p.finishPos = ++r.finishCounter;
-      ack?.({ ok: true });
+      reply(ack, { ok: true });
       io.to(r.code).emit("mp:finish", {
         pid: p.id,
         totalMs: p.finishMs,
@@ -1090,6 +1172,7 @@ io.on("connection", (socket) => {
       maybeScheduleCompile(r);
     } catch (err) {
       console.error("mp:finish error", err);
+      reject("Invalid finish report");
     }
   });
 
@@ -1098,28 +1181,28 @@ io.on("connection", (socket) => {
     try {
       const ctx = ctxOf(socket);
       if (!ctx) {
-        ack?.({ ok: false, error: "Not in a room" });
+        reply(ack, { ok: false, error: "Not in a room" });
         return;
       }
       const { r, p } = ctx;
       const body = (payload ?? {}) as { model?: unknown; color?: unknown };
       const model = sanitizeText(body.model).toLowerCase();
       if (!CAR_MODELS.includes(model)) {
-        ack?.({ ok: false, error: "Unknown car model" });
+        reply(ack, { ok: false, error: "Unknown car model" });
         return;
       }
       const color = Math.round(num(body.color, 0));
       if (!Number.isInteger(color) || color < 0 || color > CAR_MAX_COLOR) {
-        ack?.({ ok: false, error: "Invalid colour selection" });
+        reply(ack, { ok: false, error: "Invalid colour selection" });
         return;
       }
       p.car = model;
       p.carColor = color;
-      ack?.({ ok: true });
+      reply(ack, { ok: true });
       broadcastRoom(r); // everyone re-renders the roster + remote cars
     } catch (err) {
       console.error("mp:car error", err);
-      ack?.({ ok: false, error: "Server error" });
+      reply(ack, { ok: false, error: "Server error" });
     }
   });
 
@@ -1128,28 +1211,28 @@ io.on("connection", (socket) => {
     try {
       const ctx = ctxOf(socket);
       if (!ctx) {
-        ack?.({ ok: false, error: "Not in a room" });
+        reply(ack, { ok: false, error: "Not in a room" });
         return;
       }
       const { r, p } = ctx;
       if (r.phase !== "racing" && r.phase !== "countdown") {
-        ack?.({ ok: false, error: "No race to forfeit" });
+        reply(ack, { ok: false, error: "No race to forfeit" });
         return;
       }
       if (!p.racing || p.forfeit) {
-        ack?.({ ok: true });
+        reply(ack, { ok: true });
         return;
       }
       p.racing = false;
       p.forfeit = true; // counted as DNF in results; done for compile purposes
       console.log(`[room ${r.code}] ${p.name} forfeited`);
-      ack?.({ ok: true });
+      reply(ack, { ok: true });
       systemChat(r, `${p.name} forfeited this race`);
       broadcastRoom(r);
       maybeScheduleCompile(r);
     } catch (err) {
       console.error("mp:forfeit error", err);
-      ack?.({ ok: false, error: "Server error" });
+      reply(ack, { ok: false, error: "Server error" });
     }
   });
 
@@ -1235,7 +1318,7 @@ setInterval(() => {
   for (const r of [...rooms.values()]) {
     if (now - r.createdAt > ROOM_MAX_AGE_MS) {
       console.log(`[room ${r.code}] expired (max age)`);
-      deleteRoom(r);
+      deleteRoom(r, "This room expired. Create or join another room.");
       continue;
     }
     const anyConnected = [...r.players.values()].some((p) => p.connected);
@@ -1247,14 +1330,14 @@ setInterval(() => {
       );
       if (r.players.size === 0 || now - earliest > RECONNECT_GRACE_MS + 10000) {
         console.log(`[room ${r.code}] abandoned — cleaning up`);
-        deleteRoom(r);
+        deleteRoom(r, "This room closed after all players disconnected.");
       }
     }
   }
 }, 30000);
 
 // ---------------------------------------------------------------------------
-if (!process.env.VERCEL) httpServer.listen(PORT, () => {
+if (!process.env.VERCEL) httpServer.listen(PORT, process.env.RACING_HOST ?? "0.0.0.0", () => {
   console.log(`Canyon Rush multiplayer service listening on port ${PORT}`);
   console.log(`  max players/room: ${MAX_PLAYERS} · reconnect grace: ${RECONNECT_GRACE_MS}ms`);
 });
