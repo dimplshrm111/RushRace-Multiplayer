@@ -4,14 +4,13 @@ An original 3D arcade stunt racer built with Next.js 16, Three.js, WebGL, Tailwi
 
 ## Quick Start (Development)
 
-Install Bun (required by the multiplayer service) and install dependencies for both services:
+Install Node.js 22.16+ (24 LTS recommended) and Bun (required by the multiplayer service) and install dependencies for both services:
 
 ```bash
 bun install --frozen-lockfile
 (cd mini-services/racing-service && bun install --frozen-lockfile)
 cp -n .env.example .env
-# Set DATABASE_URL in .env to your development PostgreSQL database.
-bun run db:deploy
+bun run db:init
 bun run dev # or npm run dev after installing dependencies
 ```
 
@@ -22,15 +21,15 @@ bun run dev # or npm run dev after installing dependencies
 
 ## Production Deployment on a VPS
 
-Run Next.js, the Bun multiplayer service, and PostgreSQL behind Nginx or Caddy. Production multiplayer uses `/socket.io/` on the same HTTPS domain. Leave `NEXT_PUBLIC_MP_MODE` unset when building for a VPS.
+Run Next.js, the Bun multiplayer service, and a local SQLite database behind Nginx or Caddy. Production multiplayer uses `/socket.io/` on the same HTTPS domain. Leave `NEXT_PUBLIC_MP_MODE` unset when building for a VPS.
 
 Detailed database setup, build, PM2, and HTTPS reverse proxy instructions are documented in:
 
 📄 **[DEPLOYMENT.md](./DEPLOYMENT.md)**
 
 ```bash
-# After configuring PostgreSQL and .env:
-bun run db:deploy
+# No external database credentials required:
+bun run db:init
 bun run build
 bun run start
 ```

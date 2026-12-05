@@ -4,7 +4,8 @@ module.exports = {
       name: "canyon-web",
       cwd: __dirname,
       script: ".next/standalone/server.js",
-      interpreter: "bun",
+      interpreter: "node",
+      node_args: "--env-file-if-exists=.env",
       env: {
         NODE_ENV: "production",
         PORT: 3000,

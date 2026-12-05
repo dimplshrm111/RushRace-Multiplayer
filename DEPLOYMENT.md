@@ -1,102 +1,38 @@
 # Canyon Rush — VPS Deployment Guide
 
-Run the web app, the multiplayer service, and PostgreSQL on a VPS or private network. Nginx or Caddy serves the web app and Socket.IO through the **same public HTTPS origin**.
+Run the web app and multiplayer service on a single VPS. No PostgreSQL, MySQL, Prisma or Vercel deployment is required. Shared Canyon race records use SQLite, defaulting to `db/custom.db`. City personal bests remain on the device.
 
-Automatic Vercel Git deployments are disabled by `git.deploymentEnabled: false` in `vercel.json`. This applies to branches containing this configuration, including `main` after this revision is merged; it does not delete older deployments or disconnect an existing integration. The VPS workflow below requires no Vercel deployment.
+Automatic Vercel Git deployment is disabled on branches containing `vercel.json`. Older previews are not removed.
 
-| Component | Default internal address | Purpose |
-| --- | --- | --- |
-| Next.js standalone app | `127.0.0.1:3000` | Game UI, static assets, records API |
-| Bun / Socket.IO service | `127.0.0.1:3003` | Rooms, chat, race lifecycle, position relay |
-| PostgreSQL | `localhost:5432` | Persistent shared race records |
-| Nginx or Caddy | Public ports `80` and `443` | HTTPS and routing |
+## 1. Install
 
-Keep **one multiplayer process**. Rooms and reconnect tokens live in its memory. Restarting it ends active rooms; running multiple workers would split players between unrelated room stores. The PM2 configuration intentionally uses one instance.
-
-## 1. Install and configure
-
-Prerequisites: Bun, Node.js 20.9 or newer (for Next.js tooling and PM2), PostgreSQL, and either Nginx or Caddy. This revision was checked with Bun 1.4.5 and Node.js 24.22.3. Use a dedicated Linux application user and a directory owned by that user.
+Use Node.js 22.16+ (Node.js 24 LTS recommended), Bun, PM2 and Nginx or Caddy. Use a dedicated Linux user, not root.
 
 ```bash
 bun install --frozen-lockfile
 (cd mini-services/racing-service && bun install --frozen-lockfile)
 cp -n .env.example .env
 chmod 600 .env
-```
-
-Create a PostgreSQL role and database if they do not already exist. On a VPS with a local PostgreSQL installation:
-
-```bash
-sudo -u postgres createuser --pwprompt rushrace
-sudo -u postgres createdb --owner=rushrace rushrace
-```
-
-Edit `.env` with the database credentials:
-
-```dotenv
-DATABASE_URL="postgresql://rushrace:YOUR_URL_ENCODED_PASSWORD@127.0.0.1:5432/rushrace?schema=public"
-```
-
-URL-encode special characters in the database password. Use your PostgreSQL provider's connection string if the database is hosted separately. Do not use a SQLite `file:` URL: the checked-in Prisma schema and migrations require PostgreSQL.
-
-For a normal VPS deployment, leave `NEXT_PUBLIC_MP_MODE` and `NEXT_PUBLIC_MP_URL` **unset**. Remove an old `NEXT_PUBLIC_MP_MODE=vercel` entry before building. Production clients then use `/socket.io/` on the game domain. `NEXT_PUBLIC_MP_URL` is only needed when multiplayer has a separate public HTTPS origin; it is compiled into the client and requires a rebuild after changes.
-
-Apply committed migrations and build:
-
-```bash
-bun run db:deploy
+bun run db:init
+bun run db:check
 bun run build
 ```
 
-`db:deploy` uses `prisma migrate deploy`. Use a backup before applying migrations to an existing database. Do not use `db:reset` or `prisma migrate dev` on production data.
+The database is initialized without deleting existing records. No database credentials are needed. For an existing compatible SQLite file, back it up before initialization. PostgreSQL data is not automatically imported.
 
-The build script packages `.next/static` and `public` into `.next/standalone`, alongside the Next.js server. The multiplayer service and its dependencies remain in `mini-services/racing-service`; keep both directories when deploying.
+The default file is outside `.next` and `public`. For release-directory deployments set `RUSHRACE_DB_PATH` to an absolute path on persistent local disk in .env, accessible only to the application user. Use the same path for the app and database commands. Do not place the file under a public web root. SQLite WAL/SHM sidecars are normal. Do not copy only the live .db file; use the backup command.
 
-## 2. Start with PM2
-
-The supplied `ecosystem.config.js` runs both processes with separate ports and loopback bindings.
+## 2. Start
 
 ```bash
 npm install -g pm2
 pm2 start ecosystem.config.js
 pm2 status
-pm2 logs canyon-web # use canyon-multiplayer to inspect the racing service
-pm2 startup
-# Run the exact privileged command printed by pm2 startup, then:
 pm2 save
+pm2 startup
 ```
 
-Ensure the PM2 service account can find the same Bun executable after reboot. PM2 handles process restarts; log rotation must be configured separately if required.
-
-Manage only this game's processes, especially on a VPS hosting other applications:
-
-```bash
-pm2 restart canyon-web --update-env
-pm2 restart canyon-multiplayer --update-env
-pm2 stop canyon-web
-pm2 stop canyon-multiplayer
-```
-
-Schedule multiplayer restarts between races. A rolling reload does not preserve in-memory rooms.
-
-### Alternative: foreground production runner
-
-```bash
-bun run start
-```
-
-`start-prod.sh` requires an existing build and installed multiplayer dependencies. It starts both services, stops both on Ctrl+C or SIGTERM, and stops the surviving service if the other exits. It binds to loopback by default, ready for a reverse proxy. It does not install dependencies or rebuild while the server is starting.
-
-Optional exported shell variables for this runner:
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `PORT` | `3000` | Next.js port |
-| `WEB_HOST` | `127.0.0.1` | Next.js bind address; avoids accidentally using the machine's `HOSTNAME` |
-| `RACING_PORT` | `3003` | Multiplayer port |
-| `RACING_HOST` | `127.0.0.1` | Multiplayer bind address |
-
-If you change a port, update the reverse proxy to match. The PM2 config sets these values explicitly; edit that config when using PM2. Standalone service commands (`start:web` / `start:racing`) are available for custom process managers but do not replace proxy configuration.
+Run the privileged command printed by PM2 startup. Web runs under Node on 127.0.0.1:3000; racing runs under Bun on 127.0.0.1:3003. Keep one racing instance because live rooms exist in memory. The alternative foreground runner is `bun run start`. Leave NEXT_PUBLIC_MP_MODE and NEXT_PUBLIC_MP_URL unset for normal same-origin VPS deployment.
 
 ## 3. Configure one HTTPS reverse proxy
 
@@ -201,30 +137,22 @@ In the browser:
 4. Briefly disconnect one device and verify reconnection.
 5. Check the browser network panel: multiplayer traffic should use `https://yourgame.com/socket.io/` / `wss://yourgame.com/socket.io/`, without public port 3003.
 
-## 5. Local development
-
-Use a separate development database and apply the migrations, then run:
+## 5. Updates and backups
 
 ```bash
+bun run db:backup
+bun run db:check
+```
+
+Backups are timestamped in a backups directory alongside the active database by default. Store copies off the VPS. The backup command refuses to overwrite existing files. To restore, stop canyon-web, preserve the current database and its sidecars, copy a verified backup to the configured path, remove stale sidecars from the old database only after preserving them, ensure ownership and permissions are correct, then start canyon-web and verify records.
+
+For updates, preserve the data directory, install dependencies from committed lockfiles, run db:check (db:init for first installation), build and restart the two named PM2 processes. Rooms do not survive multiplayer restarts. Shared scores are casual client-submitted records, not cheat-proof rankings. Monitor disk usage and use reverse-proxy rate limits for public record submission traffic.
+
+## 6. Local development
+
+```bash
+bun run db:init
 bun run dev
 ```
 
-`run-all.sh` starts Next.js on port 3000 and multiplayer on port 3003, both bound for LAN testing. Open `http://localhost:3000`, or `http://<your-computer-LAN-IP>:3000` from a phone on the same network. The development client connects directly to port 3003.
-
-Source checks:
-
-```bash
-bun run lint
-bun run typecheck
-bun run test
-```
-
-The multiplayer integration tests require Bun on `PATH`.
-
-## 6. Updates, persistence, and installation
-
-Back up PostgreSQL before updates, install with the committed lockfiles, apply `bun run db:deploy`, build, and restart the two named PM2 processes. Keep `.env` and database data outside disposable build output. A source rollback does not automatically roll back database migrations.
-
-HTTPS is required for service workers and PWA installation except on localhost. Installation availability depends on the browser and its install criteria; a native install prompt is not guaranteed immediately. On iOS Safari, use Share → Add to Home Screen.
-
-Records persist in PostgreSQL; active multiplayer rooms do not survive service restarts. Client-side race physics and casual submitted records are not a cheat-proof competitive leaderboard.
+Use a distinct absolute RUSHRACE_DB_PATH for development when running on the same host as production. Verify with bun run lint, bun run typecheck, bun run test, bun run build. Physical mobile, public TLS and WebSocket tests remain necessary on the actual VPS.

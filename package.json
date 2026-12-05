@@ -10,21 +10,17 @@
     "build": "next build && cp -r .next/static .next/standalone/.next/ && cp -r public .next/standalone/",
     "start": "./start-prod.sh",
     "start:all": "./start-prod.sh",
-    "start:web": "NODE_ENV=production HOSTNAME=${WEB_HOST:-127.0.0.1} bun .next/standalone/server.js",
+    "start:web": "NODE_ENV=production HOSTNAME=${WEB_HOST:-127.0.0.1} node --env-file-if-exists=.env .next/standalone/server.js",
     "start:racing": "cd mini-services/racing-service && NODE_ENV=production RACING_HOST=${RACING_HOST:-127.0.0.1} bun index.ts",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit --incremental false",
-    "test": "node --test tests/multiplayer.test.mjs && bun test tests/track.test.mjs tests/personal-bests.test.mjs tests/net-endpoint.test.mjs tests/settings.test.mjs tests/records.test.mjs tests/engine-timing.test.mjs tests/input.test.mjs",
-    "db:push": "prisma db push",
-    "db:generate": "prisma generate",
-    "db:migrate": "prisma migrate dev",
-    "db:deploy": "prisma migrate deploy",
-    "db:reset": "prisma migrate reset",
-    "postinstall": "prisma generate",
-    "vercel-build": "prisma generate && prisma migrate deploy && bun run build"
+    "test": "node --experimental-strip-types --test tests/records.test.mjs tests/multiplayer.test.mjs && bun test tests/track.test.mjs tests/personal-bests.test.mjs tests/net-endpoint.test.mjs tests/settings.test.mjs tests/engine-timing.test.mjs tests/input.test.mjs",
+    "db:init": "node --env-file-if-exists=.env scripts/db.mjs init",
+    "db:check": "node --env-file-if-exists=.env scripts/db.mjs check",
+    "db:backup": "node --env-file-if-exists=.env scripts/db.mjs backup",
+    "db:deploy": "node --env-file-if-exists=.env scripts/db.mjs init"
   },
   "dependencies": {
-    "@prisma/client": "^6.19.3",
     "@radix-ui/react-accordion": "^1.3.1",
     "@radix-ui/react-alert-dialog": "^1.2.1",
     "@radix-ui/react-aspect-ratio": "^1.2.0",
@@ -62,7 +58,6 @@
     "lucide-react": "^0.525.0",
     "next": "16.4.6",
     "next-themes": "^0.4.6",
-    "prisma": "^6.19.3",
     "react": "^19.3.1",
     "react-day-picker": "^9.14.0",
     "react-dom": "^19.3.1",
@@ -90,7 +85,9 @@
     "typescript": "^5.9.3"
   },
   "overrides": {
-    "ws": "^8.23.1",
-    "effect": "^3.22.1"
+    "ws": "^8.23.1"
+  },
+  "engines": {
+    "node": ">=22.16.0"
   }
 }

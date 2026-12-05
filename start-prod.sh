@@ -6,6 +6,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
+if ! command -v node >/dev/null 2>&1 || ! node -e 'require("node:sqlite")' >/dev/null 2>&1; then
+  echo "Node.js 22.16+ with SQLite is required." >&2
+  exit 1
+fi
 if ! command -v bun >/dev/null 2>&1; then
   echo "Bun is required. Install Bun before starting Canyon Rush." >&2
   exit 1
@@ -51,7 +55,7 @@ trap 'exit 143' TERM
 # exec makes the tracked PIDs the services themselves so both receive shutdown.
 (cd mini-services/racing-service && exec env NODE_ENV=production RACING_PORT="$RACING_PORT" RACING_HOST="$RACING_HOST" bun index.ts) &
 SERVICE_PIDS+=("$!")
-(NODE_ENV=production PORT="$WEB_PORT" HOSTNAME="$WEB_HOST" exec bun .next/standalone/server.js) &
+(NODE_ENV=production PORT="$WEB_PORT" HOSTNAME="$WEB_HOST" exec node --env-file-if-exists=.env .next/standalone/server.js) &
 SERVICE_PIDS+=("$!")
 
 echo "Started Canyon Rush processes: web $WEB_HOST:$WEB_PORT, multiplayer $RACING_HOST:$RACING_PORT."

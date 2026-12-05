@@ -31,7 +31,7 @@ secrets/
 .z-ai-config
 
 # ── Local databases ──────────────────────────────────────────
-db/*.db*
+/db/
 db/*.sqlite
 db/*.sqlite3
 prisma/*.db*

@@ -1,3 +1,9 @@
+# SQLite follow-up (supersedes earlier PostgreSQL instructions)
+
+The user clarified that no managed database is wanted. The current revision uses Node's built-in SQLite with the default `db/custom.db`. Prisma, PostgreSQL migrations and their dependency chain have been removed. The prior audit below is historical; its database and dependency findings describe the earlier revision, not the current design.
+
+Eleven real SQLite/API tests passed in Node 22.16.0: initialization, validation, sorting, process restart persistence, legacy compatibility, failure recovery, streamed body limits, backups and stable paths. The exact tested database/API/test source blobs are used in this follow-up. Full Next.js build, Bun frozen install and dependency audit could not be rerun in the current offline environment. The VPS deployment has not been performed.
+
 # RushRace / Canyon Rush — VPS and UI repair audit
 
 Reviewed 2 December 2026, starting from `main` commit `9241fbc`.

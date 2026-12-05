@@ -1,3 +1,7 @@
+# Historical Vercel audit (superseded)
+
+VPS-only deployment is now the target. The PostgreSQL/Prisma and Vercel deployment instructions below are historical, not current requirements. See [DEPLOYMENT.md](./DEPLOYMENT.md).
+
 # RushRace — Vercel audit
 
 ## Changes in this commit

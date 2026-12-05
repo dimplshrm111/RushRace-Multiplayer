@@ -2,38 +2,5 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "git": {
     "deploymentEnabled": false
-  },
-  "services": {
-    "web": {
-      "root": ".",
-      "framework": "nextjs",
-      "buildCommand": "bun run vercel-build",
-      "installCommand": "bun install"
-    },
-    "racing": {
-      "root": "mini-services/racing-service",
-      "entrypoint": "index.ts",
-      "framework": "node"
-    }
-  },
-  "rewrites": [
-    {
-      "source": "/api/racing",
-      "destination": {
-        "service": "racing"
-      }
-    },
-    {
-      "source": "/api/racing/(.*)",
-      "destination": {
-        "service": "racing"
-      }
-    },
-    {
-      "source": "/(.*)",
-      "destination": {
-        "service": "web"
-      }
-    }
-  ]
+  }
 }
